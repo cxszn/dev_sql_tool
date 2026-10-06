@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { workspaceStorage } from './workspace.js';
 
-export const IDE_SDK = Object.freeze({ namespace: 'SqlStudio', version: '0.5.0', path: fileURLToPath(new URL('../../php-sdk/', import.meta.url)) });
+export const IDE_SDK = Object.freeze({ namespace: 'SqlStudio', version: '0.8.2', path: fileURLToPath(new URL('../../php-sdk/', import.meta.url)) });
 const { assertSafePath, identity } = workspaceStorage;
 
 /** 将随客户端交付的声明包复制到项目目录；不覆盖用户修改的 SDK。 */

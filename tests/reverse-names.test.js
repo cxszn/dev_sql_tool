@@ -26,7 +26,9 @@ for (const targetVersion of [16, 18]) test(`reverse PG${targetVersion} omits def
   assert.match(result.php, /->comment\('public\.是业务注释内容'\)/);
   assert.match(result.php, /'label' => 'public\.parent'/);
   assert.doesNotMatch(result.php, /Schema::\w+\('public\./);
-  assert.equal(result.verification.semanticEqual, true);
+  assert.equal(result.verification.semanticEqual, null);
+  assert.equal(result.verification.normalizedSemanticEqual, true);
+  assert.deepEqual(result.verification.normalizations, [{ table: 'public.parent', column: 'id', sequence: 'public.parent_seq', originalStart: '9', generatedStart: '2' }]);
   const roundtrip = convertPhp(result.php, { targetVersion });
   assert.match(roundtrip.sql, /CREATE TABLE "public"\."parent"/);
   assert.match(roundtrip.sql, /REFERENCES "public"\."parent"/);

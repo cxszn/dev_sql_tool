@@ -12,7 +12,7 @@ return new class extends Migration {
     {
         Schema::create('demo_item', static function (Blueprint $table) {
             $table->comment('通用类型示例');
-            $table->bigIncrements('id')->comment('主键编号');
+            $table->id()->comment('主键编号');
             $table->string('name', 128)->comment('名称');
             $table->text('description')->nullable()->comment('说明');
             $table->integer('sort')->default(0)->comment('排序值');

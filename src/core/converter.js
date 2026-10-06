@@ -1,10 +1,11 @@
 import PhpParser from 'php-parser';
 import { isIP } from 'node:net';
 import { ACCEPTED_PHP_CLASSES, PHP_CLASSES } from './php-contract.js';
+import { MYSQL_INTEGER_KINDS, emitMysqlContext, mysqlSqlDocument } from './mysql-forward.js';
 
 export const COMPILER_VERSION = '0.4.0';
 
-const integerKinds = {
+const pgIntegerKinds = {
   biginteger: { type: 'int8', min: '-9223372036854775808', max: '9223372036854775807', unsignedMax: null },
   integer: { type: 'int4', min: '-2147483648', max: '2147483647', unsignedMax: '4294967295', unsignedType: 'int8' },
   mediuminteger: { type: 'int4', min: '-8388608', max: '8388607', unsignedMax: '16777215', unsignedType: 'int4', checkSigned: true },
@@ -18,21 +19,23 @@ const macroNames = ['timestamps', 'timestampsTz', 'nullableTimestamps', 'datetim
 const columnMethods = ['id', 'bigIncrements', 'increments', 'mediumIncrements', 'smallIncrements', 'tinyIncrements', 'bigInteger', 'integer', 'mediumInteger', 'smallInteger', 'tinyInteger', 'unsignedBigInteger', 'unsignedInteger', 'unsignedMediumInteger', 'unsignedSmallInteger', 'unsignedTinyInteger', 'foreignId', 'char', 'string', 'text', 'mediumText', 'longText', 'decimal', 'unsignedDecimal', 'float', 'double', 'real', 'boolean', 'date', 'timestamp', 'timestampTz', 'dateTime', 'dateTimeTz', 'time', 'timeTz', 'year', 'json', 'jsonb', 'binary', 'uuid', 'ipAddress', 'macAddress', 'enum'];
 const columnModifierNames = ['nullable', 'default', 'comment', 'unsigned', 'autoIncrement', 'startingValue', 'sequenceType', 'index', 'unique', 'primary', 'useCurrent'];
 const foreignModifierNames = ['references', 'on', 'onDelete', 'onUpdate', 'cascadeOnDelete', 'cascadeOnUpdate', 'restrictOnDelete', 'restrictOnUpdate', 'nullOnDelete', 'nullOnUpdate', 'noActionOnDelete', 'noActionOnUpdate'];
+const mysqlColumnMethods = ['bit', 'tinyText', 'tinyBlob', 'blob', 'mediumBlob', 'longBlob', 'varBinary'];
 export const CAPABILITIES = Object.freeze({
   phpClasses: PHP_CLASSES,
   foreignIdModifiers: ['constrained'],
   targetVersions: [16, 18],
-  schemaMethods: ['create', 'table', 'dropIfExists', 'drop', 'rename', 'dropSequenceIfExists', 'dropSequence'],
+  mysql: { targetVersions: ['5.7', '8.0', '8.4'], columnMethods: mysqlColumnMethods, tableMethods: ['engine', 'charset', 'collation', 'rowFormat'], columnModifiers: ['charset', 'collation', 'useCurrentOnUpdate'], limitations: ['仅 InnoDB；不支持 PostgreSQL 序列、部分索引或时区字段', 'TEXT/BLOB/JSON 非 NULL 默认值拒绝；5.7 降序索引和未知列重命名拒绝', 'DDL 隐式提交；仅静态转换，不保证数据库导入成功'] },
+  schemaMethods: ['create', 'seed', 'table', 'dropIfExists', 'drop', 'rename', 'dropSequenceIfExists', 'dropSequence'],
   columnMethods,
   macros: macroNames,
   columnModifiers: columnModifierNames,
-  tableMethods: ['comment', 'index', 'uniqueIndex', 'indexComment', 'unique', 'primary', 'foreign', 'addColumn', 'dropColumn', 'renameColumn', 'dropIndex', 'dropUnique', 'dropPrimary', 'dropForeign'],
+  tableMethods: ['comment', 'ignoreSeed', 'index', 'uniqueIndex', 'indexComment', 'unique', 'primary', 'foreign', 'addColumn', 'dropColumn', 'renameColumn', 'dropIndex', 'dropUnique', 'dropPrimary', 'dropForeign'],
   foreignModifiers: foreignModifierNames,
-  seedData: { method: 'public function data()', shape: '唯一 return 的字面量行数组（单个 Schema::create），或 table=>rows 有序映射（多表 create/drop 初始化）', scalarValues: ['string', 'number', 'boolean', 'null'], mixedExplicitIds: '默认 START WITH max(1,最大显式ID+1)；startingValue 明确保留起点并校验碰撞和剩余范围。所有 DDL 完成后按表键和行顺序逐条 INSERT', selfForeignKeys: '允许当前或此前种子行引用，拒绝前向或缺失引用；不自动重排' },
+  seedData: { method: 'public function data()', shape: '唯一 return 的字面量行数组（单个 Schema::create），或 table=>rows 有序映射（多表 create/drop 初始化或 Schema::seed 参考声明）', scope: 'Schema::seed 提供既有表的完整结构参考，只输出 keyed data() 的 INSERT，不建表、不改序列；自增字段必须显式提供值，既有记录、外键与序列状态需在数据库核实', scalarValues: ['string', 'number', 'boolean', 'null'], conflictPolicy: '表级 ignoreSeed() 将 MySQL INSERT 映射为 INSERT IGNORE，将 PostgreSQL INSERT 映射为 ON CONFLICT DO NOTHING；省略时保持普通 INSERT', mixedExplicitIds: '新建表默认 START WITH max(1,最大显式ID+1)；startingValue 明确保留起点并校验碰撞和剩余范围。所有 DDL 完成后按表键和行顺序逐条 INSERT', selfForeignKeys: '新建表允许当前或此前种子行引用，拒绝前向或缺失引用；参考表可能引用已有行，不推断数据库现状；不自动重排' },
   reverseDsl: { startingValue: 'auto 列接受正十进制整数或字符串', sequenceType: 'auto 列可显式指定 int8/int4/int2 序列类型；同时验证序列与字段范围', timePrecision: '显式 null 输出不带精度的 timestamp/time；seed 保留六位小数秒', indexDirections: 'index/uniqueIndex 支持 column=>asc|desc 映射', uniqueIndex: '独立唯一索引；可选第三参数为字段=>scalar/null 的 AND 等值条件', indexComment: 'indexComment(indexName, commentString)，在当前表索引 DDL 后输出独立 COMMENT ON INDEX' },
-  outputStyle: { integerTypes: ['int8', 'int4', 'int2'], nativeAuto: '普通自增采用 PostgreSQL 有符号完整范围；显式 unsigned 仍受约束', primaryKey: '默认 PRIMARY KEY(...)；仅显式自定义名称输出 CONSTRAINT', sequence: 'CREATE SEQUENCE 默认 AS 字段最终整数类型，sequenceType 可显式覆盖；START WITH 静态起点，不输出 setval', seedInsert: '每行一条 INSERT，保持 data() 行顺序' },
+  outputStyle: { integerTypes: ['int8', 'int4', 'int2'], nativeAuto: '普通自增采用 PostgreSQL 有符号完整范围；显式 unsigned 仍受约束', primaryKey: '默认 PRIMARY KEY(...)；仅显式自定义名称输出 CONSTRAINT', sequence: 'CREATE SEQUENCE 默认 AS 字段最终整数类型，sequenceType 可显式覆盖；START WITH 静态起点，不输出 setval', seedInsert: '每行一条 INSERT，保持 data() 行顺序；ignoreSeed() 按目标方言追加冲突忽略语义' },
   existsDrop: { property: 'public bool $exists_drop = false;', default: false, scope: '仅单个 Schema::create；true 生成目标表和本次生成序列名称的 DROP IF EXISTS，无 CASCADE' },
-  limitations: ['静态解析 up()、data() 和 exists_drop，不执行 PHP 或连接数据库', 'config() 仅接受显式 flat key 配置，data() 不允许函数调用', 'list data()/exists_drop=true 仅支持单个 Schema::create；keyed data 仅支持 create/drop表/drop序列的初始化，不能修改或重命名数据目标', '拒绝动态表达式、分支、循环、原始 SQL、未知方法及修饰符', '显式 unsigned bigint 使用非负 int8，最大值 9223372036854775807，并产生警告', 'Schema::table 仅支持添加、删除、重命名和索引约束操作；不支持 change()', 'foreignId()->constrained() 必须显式提供目标表名', '种子数据类型文本使用明确的 ISO 日期时间、标准 UUID/IP/MAC、有效 JSON 或十六进制 bytea；外部外键仍需数据库验证'],
+  limitations: ['静态解析 up()、data() 和 exists_drop，不执行 PHP 或连接数据库', 'config() 仅接受显式 flat key 配置，data() 不允许函数调用', 'list data()/exists_drop=true 仅支持单个 Schema::create；keyed data 支持 create/drop表/drop序列及seed参考声明，不能修改或重命名数据目标', 'ignoreSeed() 仅能在 Schema::create/seed 的 Blueprint 闭包中无参数调用，逐行输出显式冲突忽略语义', '拒绝动态表达式、分支、循环、原始 SQL、未知方法及修饰符', '显式 unsigned bigint 使用非负 int8，最大值 9223372036854775807，并产生警告', 'Schema::table 仅支持添加、删除、重命名和索引约束操作；不支持 change()', 'foreignId()->constrained() 必须显式提供目标表名', '种子数据类型文本使用明确的 ISO 日期时间、标准 UUID/IP/MAC、有效 JSON 或十六进制 bytea；外部外键仍需数据库验证'],
 });
 
 const parser = new PhpParser.Engine({ parser: { suppressErrors: false, extractDoc: true, version: '8.3' }, ast: { withPositions: true, withSource: true } });
@@ -40,9 +43,6 @@ const numericTag = Symbol('decimal-literal');
 const arrayKeysTag = Symbol('php-array-key-order');
 const numeric = text => ({ numeric: text, [numericTag]: true });
 const isNumeric = value => value !== null && typeof value === 'object' && value[numericTag] === true;
-const q = identifier => `"${identifier.replaceAll('"', '""')}"`;
-const qualified = parts => parts.map(q).join('.');
-const quote = text => `'${String(text).replaceAll("'", "''")}'`;
 
 export class ConversionError extends Error {
   constructor(code, message, node, sourceName) {
@@ -53,9 +53,14 @@ export class ConversionError extends Error {
 }
 
 /** 仅遍历受支持的 AST 节点，不载入、执行或求值 PHP 程序。 */
-export function convertPhp(source, { targetVersion, config = {}, sourceName = 'migration.php' } = {}) {
+export function convertPhp(source, { dialect = 'postgresql', targetVersion, config = {}, sourceName = 'migration.php' } = {}) {
   const fail = (code, message, node) => { throw new ConversionError(code, message, node, sourceName); };
-  if (![16, 18].includes(targetVersion)) fail('UNSUPPORTED_VERSION', 'targetVersion 必须明确指定为数字 16 或 18');
+  if (!['postgresql', 'mysql'].includes(dialect)) fail('UNSUPPORTED_DIALECT', 'dialect 只支持 postgresql 或 mysql');
+  const mysql = dialect === 'mysql', integerKinds = mysql ? MYSQL_INTEGER_KINDS : pgIntegerKinds;
+  const q = mysql ? identifier => `\`${identifier.replaceAll('`', '``')}\`` : identifier => `"${identifier.replaceAll('"', '""')}"`;
+  const qualified = parts => parts.filter(part => part !== '').map(q).join('.');
+  const quote = text => `'${String(text).replaceAll("'", "''")}'`;
+  if (mysql ? !['5.7', '8.0', '8.4'].includes(targetVersion) : ![16, 18].includes(targetVersion)) fail('UNSUPPORTED_VERSION', mysql ? 'MySQL targetVersion 必须明确指定为字符串 5.7、8.0 或 8.4' : 'targetVersion 必须明确指定为数字 16 或 18');
   if (typeof source !== 'string' || !source.trim()) fail('INVALID_SOURCE', 'PHP 源码不能为空');
   if (!config || typeof config !== 'object' || Array.isArray(config)) fail('INVALID_CONFIG', 'config 必须是扁平 JSON 对象');
   if (!source.trimStart().startsWith('<?php')) fail('INVALID_SOURCE', '文件必须以 <?php 开始');
@@ -65,7 +70,8 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     const node = { loc: { start: { line: error.lineNumber ?? error.loc?.start?.line } } };
     fail('PHP_SYNTAX_ERROR', error.message, node);
   }
-  const warnings = [], sql = [], tables = new Set(), objects = new Map(), objectColumns = new Map(), objectKinds = new Map(), knownTables = new Map(), completeTables = new Set(), primaryTables = new Map();
+  const warnings = [], sql = [], tables = new Set(), knownTables = new Map(), completeTables = new Set();
+  let objects = new Map(), objectColumns = new Map(), objectKinds = new Map(), primaryTables = new Map();
   const warn = (code, message, node) => warnings.push({ code, message, ...(node?.loc?.start?.line ? { line: node.loc.start.line } : {}) });
   let aliases = new Map(), namespace = '', migration;
   const supportedClass = (node, suffix) => {
@@ -137,7 +143,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     const name = member.name?.name ?? properties?.map(p => p.name?.name ?? p.name).join(', ') ?? member.kind;
     warn('IGNORED_CLASS_MEMBER', `只转换受支持的 up()/data()/exists_drop；类成员 ${name} 未转换或执行`, member);
   }
-  const createdContexts = [], finalCreated = new Map();
+  const createdContexts = [], finalCreated = new Map(), referenceContexts = new Map(), declarations = new Map();
 
   const arity = (args, min, max, node, method) => {
     if (args.length < min || args.length > max) fail('INVALID_ARGUMENTS', `${method}() 需要 ${min === max ? min : `${min}–${max}`} 个位置参数`, node);
@@ -145,7 +151,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
   const value = node => {
     if (!node) fail('INVALID_ARGUMENTS', '缺少参数', node);
     if (node.kind === 'string') {
-      if (node.value.includes('\0')) fail('INVALID_LITERAL', 'PostgreSQL 字符串不能含 NUL', node);
+      if (node.value.includes('\0')) fail('INVALID_LITERAL', mysql ? '普通 MySQL 文本不支持 NUL 字符；二进制数据请使用 binary/blob 和 \\x00 十六进制字符串' : 'PostgreSQL 字符串不能含 NUL', node);
       return node.value;
     }
     if (node.kind === 'number') {
@@ -197,14 +203,14 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
   };
   const identifier = (v, node) => {
     string(v, node, '标识符');
-    if (!v || /[\u0000-\u001f\u007f]/.test(v) || Buffer.byteLength(v, 'utf8') > 63) fail('INVALID_IDENTIFIER', '标识符不能为空、含控制字符或超过 PostgreSQL 63 字节限制', node);
+    if (!v || /[\u0000-\u001f\u007f]/.test(v) || (mysql ? [...v].length > 64 : Buffer.byteLength(v, 'utf8') > 63)) fail('INVALID_IDENTIFIER', mysql ? '标识符不能为空、含控制字符或超过 MySQL 64 字符限制' : '标识符不能为空、含控制字符或超过 PostgreSQL 63 字节限制', node);
     return v;
   };
   const tableName = (v, node) => {
     const parts = string(v, node, '表名').split('.');
-    if (parts.length === 1) parts.unshift('public');
+    if (parts.length === 1) parts.unshift(mysql ? '' : 'public');
     if (parts.length !== 2) fail('INVALID_IDENTIFIER', '表名只支持 table 或 schema.table', node);
-    parts.forEach(p => identifier(p, node));
+    parts.forEach((p, index) => { if (!mysql || index !== 0 || p !== '') identifier(p, node); });
     return parts;
   };
   // 保留 PHP 的表键顺序，不能用普通对象的数字键排序替代。
@@ -231,7 +237,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
   };
   const register = (schema, name, node, owner, columns = [], kind = 'table') => {
     identifier(name, node);
-    const key = `${schema}\0${name}`;
+    const key = mysql && kind === 'foreign' ? `${schema}\0foreign\0${name}` : mysql && kind !== 'table' ? `${owner}\0${name}` : `${schema}\0${name}`;
     if (objects.has(key)) fail('DUPLICATE_OBJECT', `重复 SQL 对象 ${schema}.${name}`, node);
     objects.set(key, owner);
     objectColumns.set(key, [...columns]);
@@ -241,7 +247,8 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     if (!nodes.some(n => n.kind === 'namedargument')) return nodes.map(value);
     const signature = integerKinds[method] ? ['column', 'autoIncrement', 'unsigned']
       : method.startsWith('unsigned') && integerKinds[method.slice(8)] ? ['column', 'autoIncrement']
-        : incrementKinds[method] || Object.hasOwn(simpleTypes, method) || method === 'foreignid' ? ['column']
+        : mysql && ['bit', 'binary', 'varbinary'].includes(method) ? ['column', 'length']
+        : incrementKinds[method] || Object.hasOwn(simpleTypes, method) || method === 'foreignid' || mysqlColumnMethods.some(name => name.toLowerCase() === method) ? ['column']
           : ['string', 'char'].includes(method) ? ['column', 'length']
             : ['decimal', 'unsigneddecimal', 'float', 'double'].includes(method) ? ['column', 'total', 'places']
               : temporalKinds.includes(method) ? ['column', 'precision']
@@ -290,6 +297,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
   };
 
   const primaryName = (ctx, node) => {
+    if (mysql) return 'PRIMARY';
     for (let suffix = 0; ; suffix++) {
       const label = `pkey${suffix || ''}`, budget = 63 - Buffer.byteLength(label) - 1;
       let prefix = '', bytes = 0;
@@ -306,20 +314,26 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
   const constraint = (ctx, kind, columns, custom, node, details = {}) => {
     columns = list(columns, node);
     if (kind === 'primary' && primaryTables.has(ctx.key)) fail('DUPLICATE_PRIMARY', `表 ${ctx.parts.join('.')} 存在多个主键`, node);
-    const named = custom !== undefined && custom !== null;
+    let named = custom !== undefined && custom !== null;
+    if (mysql && kind === 'primary' && named) {
+      if (custom !== 'PRIMARY') fail('MYSQL_PRIMARY_NAME', 'MySQL 主键固定名为 PRIMARY；请省略自定义主键名', node);
+      custom = undefined; named = false;
+    }
+    if (mysql && details.predicate) fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL 不支持部分索引条件', node);
+    if (mysql && targetVersion === '5.7' && details.directions?.includes('DESC')) fail('UNSUPPORTED_MYSQL_VERSION', 'MySQL 5.7 不保留降序索引语义；请使用 MySQL 8.0/8.4', node);
     const name = kind === 'primary' && !named ? primaryName(ctx, node) : indexName(ctx, columns, kind, custom, node);
     if (ctx.constraints.some(c => c.name === name)) fail('DUPLICATE_OBJECT', `重复约束 ${name}`, node);
     if (kind === 'primary') {
       primaryTables.set(ctx.key, name);
     }
-    if (kind !== 'foreign') register(ctx.parts[0], name, node, ctx.key, [...columns, ...Object.keys(details.predicate ?? {})], kind);
+    if (kind !== 'foreign' || mysql) register(ctx.parts[0], name, node, ctx.key, [...columns, ...Object.keys(details.predicate ?? {})], kind);
     const command = { kind, columns, name, named, node, ...details };
     ctx.constraints.push(command); ctx.commands.push(command);
   };
 
   const addColumn = (ctx, method, args, node) => {
     let unsigned = false, auto = false, base = method;
-    const column = { name: null, type: null, nullable: false, node, checks: [], indexes: [], default: undefined, comment: undefined };
+    const column = { name: null, type: null, dslType: method, nullable: false, node, checks: [], indexes: [], default: undefined, comment: undefined };
     if (incrementKinds[base]) {
       arity(args, base === 'id' ? 0 : 1, 1, node, method);
       column.name = identifier(args[0] ?? 'id', node); base = incrementKinds[base]; auto = true;
@@ -334,32 +348,41 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       column.integer = base; column.type = integerKinds[base].type; column.unsigned = unsigned; column.auto = auto;
     } else if (base === 'string' || base === 'char') {
       arity(args, 1, 2, node, method); column.name = identifier(args[0], node);
-      const length = args[1] === undefined || args[1] === null ? 255 : int(args[1], 1, 10485760, node, '长度');
+      const length = args[1] === undefined || args[1] === null ? 255 : int(args[1], 1, mysql ? base === 'char' ? 255 : 65535 : 10485760, node, '长度');
       column.type = `${base === 'string' ? 'varchar' : 'char'}(${length})`; column.length = length;
     } else if (base === 'decimal' || base === 'unsigneddecimal') {
       arity(args, 1, 3, node, method); column.name = identifier(args[0], node);
-      const precision = args[1] === undefined ? 8 : int(args[1], 1, 1000, node, '精度');
-      const scale = args[2] === undefined ? 2 : int(args[2], 0, precision, node, '小数位数');
+      const precision = args[1] === undefined ? 8 : int(args[1], 1, mysql ? 65 : 1000, node, '精度');
+      const scale = args[2] === undefined ? 2 : int(args[2], 0, mysql ? Math.min(precision, 30) : precision, node, '小数位数');
       if (scale > precision) fail('INVALID_ARGUMENTS', '小数位数不能大于精度', node);
       column.type = `numeric(${precision}, ${scale})`; column.numeric = true; column.precision = precision; column.scale = scale; column.unsigned = base === 'unsigneddecimal';
     } else if (['float', 'double'].includes(base)) {
       arity(args, 1, 3, node, method); column.name = identifier(args[0], node); column.type = 'double precision'; column.numeric = true;
+      if (mysql && base === 'float') column.type = 'real';
       for (const precision of args.slice(1)) if (precision !== null && precision !== undefined) int(precision, 0, 1000, node, '浮点参数');
-      if (args.length > 1) warn('FLOAT_PRECISION_NOT_ENFORCED', `${method} 的精度参数在 PostgreSQL 中不生效，使用 double precision`, node);
+      if (mysql && args.some((arg, index) => index > 0 && arg !== null && arg !== undefined)) fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL FLOAT/DOUBLE 精度参数在版本间语义不同；请省略参数或使用 decimal()', node);
+      if (!mysql && args.length > 1) warn('FLOAT_PRECISION_NOT_ENFORCED', `${method} 的精度参数在 PostgreSQL 中不生效，使用 double precision`, node);
     } else if (temporalKinds.includes(base)) {
       arity(args, 1, 2, node, method); column.name = identifier(args[0], node);
       const precision = args[1] === null ? null : args[1] === undefined ? 0 : int(args[1], 0, 6, node, '时间精度');
+      if (mysql && base.endsWith('tz')) fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL 不支持保留 PostgreSQL 时区字段语义', node);
+      column.temporalPrecision = precision;
       column.type = `${base.startsWith('time') && !base.startsWith('timestamp') ? 'time' : 'timestamp'}${precision === null ? '' : `(${precision})`}${base.endsWith('tz') ? ' with time zone' : ''}`; column.temporal = true;
+    } else if (mysql && (mysqlColumnMethods.some(name => name.toLowerCase() === base) || base === 'binary')) {
+      arity(args, 1, ['bit', 'binary', 'varbinary'].includes(base) ? 2 : 1, node, method); column.name = identifier(args[0], node);
+      if (base === 'bit') { column.bitLength = args[1] === undefined ? 1 : int(args[1], 1, 64, node, '位长度'); column.integer = 'biginteger'; column.unsigned = true; column.type = 'int8'; column.bit = true; }
+      else if (base === 'tinytext') { column.type = 'text'; column.length = 255; }
+      else { column.type = 'bytea'; if (base === 'varbinary' && args[1] === undefined) fail('INVALID_ARGUMENTS', 'varBinary() 需要明确长度', node); if (args[1] !== undefined && !(base === 'binary' && args[1] === null)) column.binaryLength = int(args[1], 1, base === 'binary' ? 255 : 65535, node, '二进制长度'); }
     } else if (Object.hasOwn(simpleTypes, base)) {
       arity(args, 1, 1, node, method); column.name = identifier(args[0], node); column.type = simpleTypes[base];
       if (base === 'real') column.numeric = true;
-      if (base === 'year') { column.integer = 'integer'; warn('YEAR_AS_INTEGER', 'year() 映射为 integer，不施加 MySQL 年份范围限制', node); }
+      if (base === 'year') { column.integer = 'integer'; if (!mysql) warn('YEAR_AS_INTEGER', 'year() 映射为 integer，不施加 MySQL 年份范围限制', node); }
     } else if (base === 'enum') {
       arity(args, 2, 2, node, method); column.name = identifier(args[0], node);
       if (!Array.isArray(args[1]) || !args[1].length || args[1].some(v => typeof v !== 'string') || new Set(args[1]).size !== args[1].length) fail('INVALID_ENUM', 'enum 必须提供非空且不重复的字符串数组', node);
       column.type = 'varchar(255)'; column.enum = args[1]; column.length = 255;
       if (column.enum.some(v => [...v].length > 255)) fail('INVALID_ENUM', 'enum 值不能超过 255 字符', node);
-      column.checks.push(`${q(column.name)} IN (${args[1].map(quote).join(', ')})`);
+      if (!mysql) column.checks.push(`${q(column.name)} IN (${args[1].map(quote).join(', ')})`);
     } else fail('UNSUPPORTED_COLUMN', `不支持字段类型 ${method}()`, node);
     if (ctx.columns.some(c => c.name === column.name) || knownTables.get(ctx.key)?.has(column.name)) fail('DUPLICATE_COLUMN', `重复字段 ${column.name}`, node);
     if (ctx.dropped.includes(column.name) || ctx.renamed.some(pair => pair.includes(column.name))) fail('CONFLICTING_OPERATION', `同一回调不能混合添加和删除/重命名字段 ${column.name}`, node);
@@ -373,12 +396,24 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       const { method, args, node } = call;
       if (seen.has(method)) fail('DUPLICATE_MODIFIER', `重复修饰符 ${call.display}()`, node);
       seen.add(method);
-      if (['nullable', 'unsigned', 'autoincrement', 'usecurrent'].includes(method)) {
+      if (['charset', 'collation', 'usecurrentonupdate'].includes(method)) {
+        if (!mysql) fail('UNSUPPORTED_DIALECT_FEATURE', `${call.display}() 仅支持 MySQL`, node);
+        if (method === 'usecurrentonupdate') {
+          arity(args, 0, 1, node, method);
+          if (!['timestamp', 'datetime'].includes(column.dslType)) fail('INVALID_MODIFIER', 'useCurrentOnUpdate() 仅支持 timestamp/dateTime', node);
+          column.currentOnUpdate = args.length ? bool(args[0], node, method) : true;
+        } else {
+          arity(args, 1, 1, node, method);
+          if (!['string', 'char', 'text', 'tinytext', 'mediumtext', 'longtext', 'enum'].includes(column.dslType)) fail('INVALID_MODIFIER', `${method}() 仅支持字符字段`, node);
+          column[method] = identifier(args[0], node);
+        }
+      } else if (['nullable', 'unsigned', 'autoincrement', 'usecurrent'].includes(method)) {
         arity(args, 0, 1, node, method);
         const enabled = args.length ? bool(args[0], node, method) : true;
         if (method === 'nullable') column.nullable = enabled;
         if (method === 'unsigned') {
           if (!column.integer && !column.numeric) fail('INVALID_MODIFIER', 'unsigned() 仅支持数值字段', node);
+          if (mysql && (column.bit || column.dslType === 'year')) fail('INVALID_MODIFIER', 'BIT/YEAR 不接受 unsigned() 修饰符', node);
           column.unsigned = enabled;
         }
         if (method === 'autoincrement') {
@@ -387,6 +422,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         }
         if (method === 'usecurrent') {
           if (!column.temporal) fail('INVALID_MODIFIER', 'useCurrent() 仅支持时间字段', node);
+          if (mysql && !['timestamp', 'datetime'].includes(column.dslType)) fail('INVALID_MODIFIER', 'MySQL useCurrent() 仅支持 timestamp/dateTime', node);
           column.current = enabled;
         }
       } else if (method === 'startingvalue') {
@@ -395,6 +431,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         if (!['string', 'number'].includes(literalNode.kind) || typeof raw !== 'string' || !/^\+?\d+$/.test(raw) || BigInt(raw) < 1n) fail('INVALID_STARTING_VALUE', 'startingValue() 只接受正十进制整数字面量或字符串', node);
         column.explicitStart = BigInt(raw);
       } else if (method === 'sequencetype') {
+        if (mysql) fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL 不支持 sequenceType()；使用字段类型和 AUTO_INCREMENT', node);
         arity(args, 1, 1, node, method);
         if (node.arguments[0].kind !== 'string' || !['int8', 'int4', 'int2'].includes(args[0])) fail('INVALID_SEQUENCE_TYPE', 'sequenceType() 只接受 int8、int4 或 int2 字符串字面量', node);
         column.explicitSequenceType = args[0];
@@ -422,6 +459,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         seen.add(method);
         const action = string(args[0], call.node).toUpperCase().replace(/\s+/g, ' ').trim();
         if (!['CASCADE', 'RESTRICT', 'SET NULL', 'SET DEFAULT', 'NO ACTION'].includes(action)) fail('INVALID_FOREIGN_ACTION', `不支持外键动作 ${action}`, call.node);
+        if (mysql && action === 'SET DEFAULT') fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL InnoDB 不支持 SET DEFAULT 外键动作', call.node);
         details[method] = action;
       } else {
         const match = /^(cascade|restrict|null|noaction)on(delete|update)$/.exec(method);
@@ -442,7 +480,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     const add = (type, name, extra = []) => addColumn(ctx, type, [name, ...extra], node);
     if (['timestamps', 'timestampstz', 'nullabletimestamps', 'datetimes'].includes(method)) {
       arity(args, 0, 1, node, method); forbidChain(rest, node);
-      for (const name of ['created_at', 'updated_at']) add(method === 'timestampstz' ? 'timestamptz' : 'timestamp', name, args).nullable = true;
+      for (const name of ['created_at', 'updated_at']) add(method === 'timestampstz' ? 'timestamptz' : mysql && method === 'datetimes' ? 'datetime' : 'timestamp', name, args).nullable = true;
     } else if (['softdeletes', 'softdeletestz'].includes(method)) {
       arity(args, 0, 2, node, method); const col = add(method === 'softdeletestz' ? 'timestamptz' : 'timestamp', args[0] ?? 'deleted_at', args.length > 1 ? [args[1]] : []); col.nullable = true; modifiers(ctx, col, rest);
     } else if (method === 'remembertoken') {
@@ -465,7 +503,20 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     if (statement.kind !== 'expressionstatement') fail('UNSUPPORTED_STATEMENT', `不支持 Blueprint 内的 ${statement.kind}；仅接受静态方法调用`, statement);
     const calls = chain(statement.expression, variable), first = calls.shift(), { method, args, node } = first;
     if (macro(ctx, first, calls)) return;
-    if (method === 'comment') { arity(args, 1, 1, node, method); forbidChain(calls, node); if (ctx.comment !== undefined) fail('DUPLICATE_MODIFIER', '重复表注释', node); ctx.comment = string(args[0], node); }
+    if (method === 'ignoreseed') {
+      arity(args, 0, 0, node, method);
+      forbidChain(calls, node);
+      if (!ctx.create) fail('INVALID_OPERATION', 'ignoreSeed() 只支持 Schema::create 或 Schema::seed', node);
+      if (ctx.ignoreSeed) fail('DUPLICATE_MODIFIER', '重复 ignoreSeed()', node);
+      ctx.ignoreSeed = true;
+    }
+    else if (['engine', 'charset', 'collation', 'rowformat'].includes(method)) {
+      if (!mysql) fail('UNSUPPORTED_DIALECT_FEATURE', `${first.display}() 仅支持 MySQL`, node);
+      arity(args, 1, 1, node, method); forbidChain(calls, node);
+      if (ctx[method] !== undefined) fail('DUPLICATE_MODIFIER', `重复 ${method}()`, node);
+      ctx[method] = identifier(args[0], node);
+    }
+    else if (method === 'comment') { arity(args, 1, 1, node, method); forbidChain(calls, node); if (ctx.comment !== undefined) fail('DUPLICATE_MODIFIER', '重复表注释', node); ctx.comment = string(args[0], node); }
     else if (method === 'indexcomment') {
       arity(args, 2, 2, node, method); forbidChain(calls, node);
       const name = identifier(args[0], node), comment = string(args[1], node, '索引注释');
@@ -500,7 +551,7 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
           ctx.dropped.push(c);
           for (const [object, owner] of objects) {
             if (owner === ctx.key && objectColumns.get(object)?.includes(c)) {
-              if (object === `${ctx.parts[0]}\0${primaryTables.get(ctx.key)}`) primaryTables.delete(ctx.key);
+              if (object === `${mysql ? ctx.key : ctx.parts[0]}\0${primaryTables.get(ctx.key)}`) primaryTables.delete(ctx.key);
               objects.delete(object); objectColumns.delete(object); objectKinds.delete(object);
             }
           }
@@ -520,11 +571,13 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         const name = kind === 'primary' && (args[0] === undefined || Array.isArray(args[0]))
           ? primaryTables.get(ctx.key) ?? primaryName(ctx, node)
           : Array.isArray(args[0]) ? indexName(ctx, args[0], kind, undefined, node) : identifier(args[0], node);
-        const existingKind = objectKinds.get(`${ctx.parts[0]}\0${name}`);
+        if (mysql && kind === 'primary' && name !== 'PRIMARY') fail('MYSQL_PRIMARY_NAME', 'MySQL 主键固定名为 PRIMARY；不能按其他约束名删除', node);
+        const constraintKey = mysql && kind === 'foreign' ? `${ctx.parts[0]}\0foreign\0${name}` : `${mysql ? ctx.key : ctx.parts[0]}\0${name}`;
+        const existingKind = objectKinds.get(constraintKey);
         if (existingKind && (kind === 'index' ? !['index', 'uniqueindex'].includes(existingKind) : kind === 'unique' && existingKind !== 'unique')) fail('INVALID_OPERATION', `${method}() 与已知对象 ${name} 的种类不匹配`, node);
         ctx.commands.push({ kind: 'dropconstraint', constraintKind: kind, name, node });
         ctx.constraints = ctx.constraints.filter(existing => existing.name !== name);
-        if (kind !== 'foreign') { objects.delete(`${ctx.parts[0]}\0${name}`); objectColumns.delete(`${ctx.parts[0]}\0${name}`); objectKinds.delete(`${ctx.parts[0]}\0${name}`); }
+        if (kind !== 'foreign' || mysql) { objects.delete(constraintKey); objectColumns.delete(constraintKey); objectKinds.delete(constraintKey); }
         if (kind === 'primary') {
           if (primaryTables.has(ctx.key) && primaryTables.get(ctx.key) !== name) fail('UNKNOWN_CONSTRAINT', `主键约束 ${name} 不存在`, node);
           primaryTables.delete(ctx.key);
@@ -537,10 +590,11 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         arity(args, 2, 3, node, method);
         const type = string(args[0], node).toLowerCase(), options = args[2] ?? Object.create(null);
         if (!options || typeof options !== 'object' || Array.isArray(options) || isNumeric(options)) fail('INVALID_ARGUMENTS', 'addColumn options 必须是字符串键选项数组', node);
-        const allowed = integerKinds[type] ? ['autoIncrement', 'unsigned'] : ['string', 'char'].includes(type) ? ['length'] : ['decimal', 'unsigneddecimal', 'float', 'double'].includes(type) ? ['total', 'places'] : temporalKinds.includes(type) ? ['precision'] : type === 'enum' ? ['allowed'] : [];
-        const optionModifiers = ['comment', 'default', 'nullable', 'index', 'unique', 'primary', 'useCurrent'];
+        const lengthType = ['string', 'char', ...(mysql ? ['bit', 'binary', 'varbinary'] : [])].includes(type);
+        const allowed = integerKinds[type] ? ['autoIncrement', 'unsigned'] : lengthType ? ['length'] : ['decimal', 'unsigneddecimal', 'float', 'double'].includes(type) ? ['total', 'places'] : temporalKinds.includes(type) ? ['precision'] : type === 'enum' ? ['allowed'] : [];
+        const optionModifiers = ['comment', 'default', 'nullable', 'index', 'unique', 'primary', 'useCurrent', ...(mysql ? ['useCurrentOnUpdate', 'charset', 'collation'] : [])];
         for (const key of Object.keys(options)) if (!allowed.includes(key) && !optionModifiers.includes(key)) fail('UNSUPPORTED_OPTION', `addColumn ${type} 不支持选项 ${key}`, node);
-        const extra = integerKinds[type] ? [options.autoIncrement ?? false, options.unsigned ?? false] : ['string', 'char'].includes(type) ? [options.length ?? numeric('255')] : ['decimal', 'unsigneddecimal', 'float', 'double'].includes(type) ? [options.total ?? numeric('8'), options.places ?? numeric('2')] : temporalKinds.includes(type) ? [Object.hasOwn(options, 'precision') ? options.precision : numeric('0')] : type === 'enum' ? [options.allowed] : [];
+        const extra = integerKinds[type] ? [options.autoIncrement ?? false, options.unsigned ?? false] : lengthType ? Object.hasOwn(options, 'length') ? [options.length] : ['string', 'char'].includes(type) ? [numeric('255')] : [] : ['decimal', 'unsigneddecimal', 'float', 'double'].includes(type) ? [options.total ?? numeric('8'), options.places ?? numeric('2')] : temporalKinds.includes(type) ? [Object.hasOwn(options, 'precision') ? options.precision : numeric('0')] : type === 'enum' ? [options.allowed] : [];
         col = addColumn(ctx, type, [args[1], ...extra], node);
         modifiers(ctx, col, Object.keys(options).filter(key => optionModifiers.includes(key)).map(key => ({ method: key.toLowerCase(), display: key, args: [options[key]], node })));
       } else col = addColumn(ctx, method, args, node);
@@ -573,6 +627,8 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       if (column.integer) {
         const bounds = integerKinds[column.integer], n = BigInt(raw), min = column.unsigned ? 0n : BigInt(bounds.min), max = BigInt(column.unsigned ? bounds.unsignedMax ?? bounds.max : bounds.max);
         if (n < min || n > max) fail('DEFAULT_OUT_OF_RANGE', `字段 ${column.name} 默认值超出类型范围`, column.node);
+        if (mysql && column.bit && (n < 0n || n >= 2n ** BigInt(column.bitLength))) fail('DEFAULT_OUT_OF_RANGE', `BIT(${column.bitLength}) 字段 ${column.name} 超出范围`, column.node);
+        if (mysql && column.dslType === 'year' && n !== 0n && (n < 1901n || n > 2155n)) fail('DEFAULT_OUT_OF_RANGE', 'MySQL YEAR 仅接受 0 或 1901–2155', column.node);
       } else {
         const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw);
         const digits = `${match[2]}${match[3] ?? ''}`, first = digits.search(/[1-9]/);
@@ -604,9 +660,19 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     }
     if (v === null) return literal;
     const invalid = reason => fail('SEED_INVALID_VALUE', `种子数据字段 ${column.name}：${reason}`, node);
+    if (mysql && typeof v === 'string' && ['tinytext', 'text', 'mediumtext', 'longtext'].includes(column.dslType)) {
+      const max = { tinytext: 255, text: 65535, mediumtext: 16777215, longtext: 4294967295 }[column.dslType];
+      if (Buffer.byteLength(v, 'utf8') > max) invalid('文本数据的 UTF-8 字节长度超过字段容量');
+    }
     const typedText = column.temporal || ['date', 'json', 'jsonb', 'uuid', 'inet', 'macaddr', 'bytea'].includes(column.type);
     if (!typedText) return literal;
     if (typeof v !== 'string') invalid(`${column.type} 需要静态字符串字面量`);
+    if (mysql && column.dslType === 'time') {
+      const duration = /^(-?)(\d{1,3}):([0-5]\d):([0-5]\d)(?:\.(\d+))?$/.exec(v);
+      if (!duration || Number(duration[2]) > 838 || Number(duration[2]) === 838 && duration[3] === '59' && duration[4] === '59' && /[1-9]/.test(duration[5] ?? '')) invalid('MySQL TIME 需要 -838:59:59 至 838:59:59 范围内的 HH:mm:ss');
+      if (/[1-9]/.test((duration[5] ?? '').slice(column.temporalPrecision ?? 0))) invalid('TIME 小数位超过字段精度，会发生舍入');
+      return literal;
+    }
     if (column.temporal || column.type === 'date') {
       const timestamp = column.type.startsWith('timestamp'), time = column.type.startsWith('time') && !timestamp;
       const datePart = '(\\d{4})-(\\d{2})-(\\d{2})', timePart = '(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(Z|[+-]\\d{2}:\\d{2})?';
@@ -616,14 +682,15 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       if (!time) {
         const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
         const days = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        if (year < 1 || month < 1 || month > 12 || day < 1 || day > days[month - 1]) invalid('日期不存在或超出支持范围 0001–9999');
+        if (year < (mysql ? 1000 : 1) || month < 1 || month > 12 || day < 1 || day > days[month - 1]) invalid(mysql ? '日期不存在或超出 MySQL 支持范围 1000–9999' : '日期不存在或超出支持范围 0001–9999');
+        if (mysql && column.dslType === 'timestamp' && (v.replace('T', ' ') < '1970-01-01 00:00:01' || v.replace('T', ' ') > '2038-01-19 03:14:07.999999')) invalid('TIMESTAMP 超出 1970–2038 范围；请使用 dateTime()');
         offset = 3;
       }
       if (timestamp || time) {
         const hour = Number(match[offset + 1]), minute = Number(match[offset + 2]), second = Number(match[offset + 3]);
         const fraction = match[offset + 4] ?? '', zone = match[offset + 5];
         if (hour > 23 || minute > 59 || second > 59) invalid('时间范围不合法');
-        const precision = Number(/\((\d)\)/.exec(column.type)?.[1] ?? 6);
+        const precision = mysql ? column.temporalPrecision ?? 0 : Number(/\((\d)\)/.exec(column.type)?.[1] ?? 6);
         if (/[1-9]/.test(fraction.slice(precision))) invalid(`时间小数超过 ${precision} 位，会发生舍入`);
         const withZone = column.type.includes('with time zone');
         if (withZone && !zone) invalid('带时区类型必须显式给出 Z 或 ±HH:mm，避免依赖导入环境时区');
@@ -640,15 +707,22 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         } else {
           const match = /^-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token[0]);
           const exponent = Number(match[3] ?? 0), digits = `${match[1]}${match[2] ?? ''}`, first = digits.search(/[1-9]/), point = match[1].length + exponent;
-          if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 131072 || first >= 0 && (Math.max(0, point - first) > 131072 || Math.max(0, digits.replace(/0+$/, '').length - point) > 16383)) invalid('JSON 数值超出 PostgreSQL numeric 支持范围');
+          if (!mysql && (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 131072 || first >= 0 && (Math.max(0, point - first) > 131072 || Math.max(0, digits.replace(/0+$/, '').length - point) > 16383))) invalid('JSON 数值超出 PostgreSQL numeric 支持范围');
         }
       }
     } else if (column.type === 'uuid' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) invalid('需要标准 UUID 格式');
     else if (column.type === 'inet') {
       const parts = v.split('/'), family = isIP(parts[0]);
+      if (mysql && parts.length > 1) invalid('MySQL ipAddress() 保存地址文本，不支持 PostgreSQL inet 的 CIDR 前缀');
       if (!family || v.includes('%') || parts.length > 2 || parts[1] !== undefined && (!/^\d{1,3}$/.test(parts[1]) || Number(parts[1]) > (family === 4 ? 32 : 128))) invalid('需要有效 IPv4/IPv6 地址及可选 CIDR 前缀，不支持 zone-id');
     } else if (column.type === 'macaddr' && !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v)) invalid('需要 6 组十六进制字节的 MAC 地址');
-    else if (column.type === 'bytea' && !/^\\x(?:[0-9a-fA-F]{2})*$/.test(v)) invalid('bytea 仅接受小写 \\x 开头的偶数位十六进制字符串');
+    else if (column.type === 'bytea') {
+      if (!/^\\x(?:[0-9a-fA-F]{2})*$/.test(v)) invalid('binary/blob 仅接受小写 \\x 开头的偶数位十六进制字符串');
+      if (mysql && column.binaryLength && (v.length - 2) / 2 > column.binaryLength) invalid('二进制数据超过字段长度');
+      const maxBytes = { tinyblob: 255, blob: 65535, binary: column.binaryLength ?? 65535, mediumblob: 16777215, longblob: 4294967295 }[column.dslType];
+      if (mysql && maxBytes !== undefined && (v.length - 2) / 2 > maxBytes) invalid('二进制数据超过字段容量');
+      if (mysql) return `X'${v.slice(2)}'`;
+    }
     return literal;
   };
 
@@ -706,12 +780,13 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         cells.set(name, { sql: seedValueSql(column, v, literalNode), value: v, node: literalNode });
       }
       for (const column of ctx.columns) {
+        if (ctx.reference && column.auto && !cells.has(column.name)) fail('SEED_REFERENCE_AUTO_ID_REQUIRED', `Schema::seed 的自增字段 ${column.name} 必须显式提供值；不能推断既有序列或 AUTO_INCREMENT 的当前位置`, entry);
         if (!cells.has(column.name) && !column.nullable && !column.auto && !column.current && (column.default === undefined || column.default === null)) fail('SEED_REQUIRED_COLUMN', `种子行缺少非空且没有可用默认值的字段 ${column.name}`, entry);
       }
       return { cells, node: entry };
     });
     const autoStates = new Map();
-    for (const column of ctx.columns.filter(col => col.auto)) {
+    for (const column of ctx.columns.filter(col => col.auto && !ctx.reference)) {
       const explicit = rows.filter(row => row.cells.has(column.name)).map(row => BigInt(row.cells.get(column.name).sql));
       const maximum = explicit.reduce((a, b) => a > b ? a : b, 0n);
       const omitted = BigInt(rows.length - explicit.length), limit = column.sequenceLimit;
@@ -740,7 +815,11 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         const keyValues = constraint.columns.map(name => effective.get(name));
         if (keyValues.includes('NULL')) continue;
         const key = JSON.stringify(keyValues), seen = seenKeys.get(constraint.name);
-        if (seen.has(key)) fail('SEED_DUPLICATE_KEY', `种子行违反主键或唯一约束 ${constraint.name}`, row.node);
+        // ignoreSeed() delegates duplicate handling to the target database.
+        // Keep collecting rows and emit the dialect's conflict clause instead
+        // of rejecting a duplicate that the generated statement is designed
+        // to skip.  Ordinary INSERT retains the strict static check.
+        if (seen.has(key) && !ctx.ignoreSeed) fail('SEED_DUPLICATE_KEY', `种子行违反主键或唯一约束 ${constraint.name}`, row.node);
         seen.add(key);
       }
       row.effective = effective;
@@ -750,10 +829,10 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     const referencesSeen = new Map();
     for (const fk of selfForeign) {
       if (fk.references.some(name => !columns.has(name)) || !uniqueConstraints.some(c => !c.predicateTerms && c.columns.length === fk.references.length && fk.references.every(name => c.columns.includes(name)))) fail('SEED_SELF_FOREIGN_INVALID', `同表外键 ${fk.name} 必须引用已定义的非部分主键或唯一字段`, fk.node);
-      if (fk.columns.some((name, index) => !valueFamily(columns.get(name)) || valueFamily(columns.get(name)) !== valueFamily(columns.get(fk.references[index])))) fail('SEED_SELF_FOREIGN_UNSUPPORTED', `同表外键 ${fk.name} 的字段类型无法可靠进行静态比较；支持相同类别的整数、numeric、浮点、布尔、文本、UUID 或 bytea`, fk.node);
+      if (!ctx.reference && fk.columns.some((name, index) => !valueFamily(columns.get(name)) || valueFamily(columns.get(name)) !== valueFamily(columns.get(fk.references[index])))) fail('SEED_SELF_FOREIGN_UNSUPPORTED', `同表外键 ${fk.name} 的字段类型无法可靠进行静态比较；支持相同类别的整数、numeric、浮点、布尔、文本、UUID 或 bytea`, fk.node);
       referencesSeen.set(fk.name, new Set());
     }
-    for (const row of rows) {
+    for (const row of ctx.reference ? [] : rows) {
       for (const fk of selfForeign) {
         const referencedValues = fk.references.map(name => row.effective.get(name));
         if (!referencedValues.includes('NULL')) referencesSeen.get(fk.name).add(JSON.stringify(referencedValues));
@@ -766,12 +845,19 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     }
     const inserts = rows.map(row => {
       const names = [...row.cells.keys()];
-      return names.length ? `INSERT INTO ${qualified(ctx.parts)} (${names.map(q).join(', ')}) VALUES (${names.map(name => row.cells.get(name).sql).join(', ')});` : `INSERT INTO ${qualified(ctx.parts)} DEFAULT VALUES;`;
+      const prefix = ctx.ignoreSeed && mysql ? 'INSERT IGNORE' : 'INSERT';
+      const suffix = ctx.ignoreSeed && !mysql ? ' ON CONFLICT DO NOTHING' : '';
+      return names.length
+        ? `${prefix} INTO ${qualified(ctx.parts)} (${names.map(q).join(', ')}) VALUES (${names.map(name => row.cells.get(name).sql).join(', ')})${suffix};`
+        : mysql
+          ? `${prefix} INTO ${qualified(ctx.parts)} () VALUES ()${suffix};`
+          : `INSERT INTO ${qualified(ctx.parts)} DEFAULT VALUES${suffix};`;
     });
     return { rowCount: rows.length, statements: inserts };
   };
 
   const emit = ctx => {
+    if (mysql) return emitMysqlContext(ctx, { targetVersion, fail, warn, q, qualified, quote, sql, defaultSql, seedValueSql, constraint, planSeed, knownTables, completeTables, objects, objectKinds, objectColumns, existsDrop, dropProperty });
     // 完成字段和约束 IR 后再规划种子数据，序列起点在任何 DDL 文本生成前确定。
     for (const col of ctx.columns) {
       if (col.auto && col.nullable) fail('INVALID_MODIFIER', '自增主键不能 nullable()', col.node);
@@ -868,15 +954,15 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
         else commandSql.push(`ALTER TABLE ${qualified(ctx.parts)} ADD ${def};`);
       }
     }
-    if (ctx.create && existsDrop) {
+    if (ctx.create && !ctx.reference && existsDrop) {
       const sequences = ctx.columns.filter(col => col.auto).map(col => qualified(col.sequence));
       sql.push(`-- 危险操作：exists_drop=true，将删除目标表及数据和下列同名序列；不进行级联删除。\nDROP TABLE IF EXISTS ${qualified(ctx.parts)};`);
       sql.push(...sequences.map(sequence => `DROP SEQUENCE IF EXISTS ${sequence};`));
       warn('DESTRUCTIVE_OPERATION', `exists_drop=true：SQL 将删除表 ${qualified(ctx.parts)} 及其全部数据${sequences.length ? `，并删除本次生成名称对应的序列 ${sequences.join(', ')}` : ''}；未连接数据库核实旧对象所有权，请审查后执行`, dropProperty.property);
     }
-    sql.push(...before);
-    if (ctx.create) sql.push(`CREATE TABLE ${qualified(ctx.parts)} (\n  ${definitions.join(',\n  ')}\n);`);
-    else {
+    if (!ctx.reference) sql.push(...before);
+    if (ctx.create && !ctx.reference) sql.push(`CREATE TABLE ${qualified(ctx.parts)} (\n  ${definitions.join(',\n  ')}\n);`);
+    else if (!ctx.reference) {
       for (const def of definitions) sql.push(`ALTER TABLE ${qualified(ctx.parts)} ADD ${def.startsWith('CONSTRAINT ') ? '' : 'COLUMN '}${def};`);
     }
     if (ctx.comment !== undefined) after.push(`COMMENT ON TABLE ${qualified(ctx.parts)} IS ${quote(ctx.comment)};`);
@@ -885,9 +971,11 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       if ((ctx.create || kind) && (!['index', 'uniqueindex', 'primary', 'unique'].includes(kind) || objects.get(objectKey) !== ctx.key)) fail('INVALID_INDEX_COMMENT', `索引注释目标 ${item.name} 不是当前表已定义的索引`, item.node);
       after.push(`COMMENT ON INDEX ${qualified([ctx.parts[0], item.name])} IS ${quote(item.comment)};`);
     }
-    sql.push(...commandSql, ...lateForeignSql, ...after);
-    knownTables.set(ctx.key, known);
-    if (ctx.create) completeTables.add(ctx.key);
+    if (!ctx.reference) {
+      sql.push(...commandSql, ...lateForeignSql, ...after);
+      knownTables.set(ctx.key, known);
+      if (ctx.create) completeTables.add(ctx.key);
+    }
   };
 
   for (const statement of up.body.children) {
@@ -896,11 +984,17 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
     if (call?.kind !== 'call' || call.what?.kind !== 'staticlookup' || !supportedClass(call.what.what, 'Schema') || call.what.offset?.kind !== 'identifier') fail('UNSUPPORTED_SCHEMA', 'up() 只支持已导入 Schema 类的静态方法', statement);
     const method = call.what.offset.name.toLowerCase(), args = call.arguments;
     if (!CAPABILITIES.schemaMethods.some(m => m.toLowerCase() === method)) fail('UNSUPPORTED_SCHEMA', `不支持 Schema::${call.what.offset.name}()`, call);
-    if (keyedData && !['create', 'drop', 'dropifexists', 'dropsequence', 'dropsequenceifexists'].includes(method)) fail('UNSUPPORTED_KEYED_SCHEMA', 'keyed data() 初始化仅支持 create、drop 表或序列；不能 ALTER 或重命名种子目标', call);
-    arity(args, ['create', 'table', 'rename'].includes(method) ? 2 : 1, ['create', 'table', 'rename'].includes(method) ? 2 : 1, call, `Schema::${method}`);
+    if (keyedData && !['create', 'seed', 'drop', 'dropifexists', 'dropsequence', 'dropsequenceifexists'].includes(method)) fail('UNSUPPORTED_KEYED_SCHEMA', 'keyed data() 初始化仅支持 create、seed 参考声明、drop 表或序列；不能 ALTER 或重命名种子目标', call);
+    arity(args, ['create', 'seed', 'table', 'rename'].includes(method) ? 2 : 1, ['create', 'seed', 'table', 'rename'].includes(method) ? 2 : 1, call, `Schema::${method}`);
     const parts = tableName(value(args[0]), args[0]), key = parts.join('\0');
+    if (!method.startsWith('dropsequence')) {
+      const previous = declarations.get(key);
+      if (previous && (method === 'seed' || previous.has('seed'))) fail('DUPLICATE_SEED_REFERENCE', `表 ${parts.join('.')} 的 Schema::seed 只能声明一次，不能与该表的创建或修改操作混用`, call);
+      declarations.set(key, new Set([...(previous ?? []), method]));
+    }
     if (!method.startsWith('dropsequence')) tables.add(parts.join('.'));
     if (method === 'dropsequence' || method === 'dropsequenceifexists') {
+      if (mysql) fail('UNSUPPORTED_MYSQL_FEATURE', 'MySQL 不支持独立序列；请使用 AUTO_INCREMENT', call);
       if (objectKinds.has(key) && objectKinds.get(key) !== 'sequence') fail('INVALID_SEQUENCE_TARGET', `已知对象 ${parts.join('.')} 不是序列`, call);
       if (objectKinds.get(key) === 'sequence' && knownTables.has(objects.get(key))) fail('SEQUENCE_IN_USE', `序列 ${parts.join('.')} 仍被存活表字段使用；请按源顺序先删除表或字段`, call);
       sql.push(`DROP SEQUENCE ${method === 'dropsequenceifexists' ? 'IF EXISTS ' : ''}${qualified(parts)};`);
@@ -918,7 +1012,14 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       if (knownTables.has(key)) { knownTables.set(target.join('\0'), knownTables.get(key)); knownTables.delete(key); }
       if (completeTables.has(key)) { completeTables.add(target.join('\0')); completeTables.delete(key); }
       if (primaryTables.has(key)) { primaryTables.set(target.join('\0'), primaryTables.get(key)); primaryTables.delete(key); }
-      for (const [object, owner] of objects) if (owner === key) objects.set(object, target.join('\0'));
+      for (const [object, owner] of [...objects]) if (owner === key) {
+        const nextOwner = target.join('\0');
+        if (mysql && object.startsWith(`${key}\0`)) {
+          const nextKey = `${nextOwner}${object.slice(key.length)}`;
+          objects.set(nextKey, nextOwner); objectColumns.set(nextKey, objectColumns.get(object)); objectKinds.set(nextKey, objectKinds.get(object));
+          objects.delete(object); objectColumns.delete(object); objectKinds.delete(object);
+        } else objects.set(object, nextOwner);
+      }
       objects.delete(`${parts[0]}\0${parts[1]}`); objectColumns.delete(`${parts[0]}\0${parts[1]}`); objectKinds.delete(`${parts[0]}\0${parts[1]}`); register(target[0], target[1], call, target.join('\0')); tables.add(target.join('.'));
       finalCreated.delete(key);
       warn('DESTRUCTIVE_OPERATION', `重命名表 ${parts.join('.')} 为 ${target.join('.')}`, call);
@@ -927,25 +1028,40 @@ export function convertPhp(source, { targetVersion, config = {}, sourceName = 'm
       if (closure.kind !== 'closure' || closure.arguments.length !== 1 || closure.uses?.length || closure.byref || closure.attrGroups?.length || !closure.body) fail('UNSUPPORTED_CALLBACK', 'Schema 回调必须是只有一个 Blueprint 参数、无 use 捕获的闭包', closure);
       const param = closure.arguments[0];
       if (param.byref || param.variadic || param.value || param.type && !supportedClass(param.type, 'Blueprint')) fail('UNSUPPORTED_CALLBACK', '闭包参数只支持已导入 Blueprint 类型，不能默认赋值或引用', param);
-      if (method === 'create') register(parts[0], parts[1], call, key);
-      const ctx = { parts, key, create: method === 'create', columns: [], constraints: [], commands: [], renamed: [], dropped: [], indexComments: [], preexistingObjects: new Set(objects.keys()) };
-      for (const child of closure.body.children) blueprintStatement(ctx, child, param.name.name);
-      if (!ctx.create && !completeTables.has(key)) warn('EXISTING_TABLE_UNVERIFIED', `Schema::table(${parts.join('.')}) 依赖既有表，未连接数据库核对字段和约束`, call);
-      emit(ctx);
-      if (ctx.create) { createdContexts.push(ctx); finalCreated.set(key, ctx); }
+      const reference = method === 'seed';
+      if (reference && (!keyedData || !seedGroups.has(key))) fail('SEED_REFERENCE_DATA_REQUIRED', 'Schema::seed 必须在 keyed data() 中提供同名表的数据数组', call);
+      // 参考结构只在本表内部验证对象名，不能占用实际 DDL 的索引、约束或序列名称。
+      const savedScope = reference ? [objects, objectColumns, objectKinds, primaryTables] : null;
+      if (reference) [objects, objectColumns, objectKinds, primaryTables] = [new Map(), new Map(), new Map(), new Map()];
+      try {
+        if (method === 'create' || reference) register(parts[0], parts[1], call, key);
+        const ctx = { parts, key, node: call, create: method === 'create' || reference, reference, columns: [], constraints: [], commands: [], renamed: [], dropped: [], indexComments: [], preexistingObjects: new Set(objects.keys()) };
+        for (const child of closure.body.children) blueprintStatement(ctx, child, param.name.name);
+        if (!ctx.columns.length && reference) fail('EMPTY_SEED_REFERENCE', 'Schema::seed 必须提供既有表的完整字段声明，不能猜测种子值类型', call);
+        if (!ctx.create && !completeTables.has(key)) warn('EXISTING_TABLE_UNVERIFIED', `Schema::table(${parts.join('.')}) 依赖既有表，未连接数据库核对字段和约束`, call);
+        emit(ctx);
+        if (reference) {
+          referenceContexts.set(key, ctx);
+          warn('SEED_EXISTING_TABLE_UNVERIFIED', `Schema::seed(${parts.join('.')}) 仅输出 INSERT；字段结构来自参考声明，未连接数据库核对既有记录、唯一约束、外键或自增当前位置，不创建表或调整序列`, call);
+        } else if (ctx.create) { createdContexts.push(ctx); finalCreated.set(key, ctx); }
+      } finally {
+        if (savedScope) [objects, objectColumns, objectKinds, primaryTables] = savedScope;
+      }
     }
   }
-  if (!sql.length) fail('EMPTY_MIGRATION', 'up() 没有可转换的操作', up);
+  if (!sql.length && !referenceContexts.size) fail('EMPTY_MIGRATION', 'up() 没有可转换的操作', up);
   let seedRows = 0;
   if (keyedData) {
     for (const [key, group] of seedGroups) {
-      const contexts = createdContexts.filter(ctx => ctx.key === key), ctx = finalCreated.get(key);
-      if (!ctx || contexts.length !== 1 || contexts[0] !== ctx) fail('INVALID_SEED_TARGET', `种子目标 ${group.parts.join('.')} 必须对应本文件唯一创建且最终存在、未重命名的表`, group.node);
+      const contexts = createdContexts.filter(ctx => ctx.key === key), ctx = referenceContexts.get(key) ?? finalCreated.get(key);
+      if (!ctx || !ctx.reference && (contexts.length !== 1 || contexts[0] !== ctx)) fail('INVALID_SEED_TARGET', `种子目标 ${group.parts.join('.')} 必须对应唯一 Schema::seed 参考声明，或本文件唯一创建且最终存在、未重命名的表`, group.node);
       sql.push(...ctx.seedPlan.statements); seedRows += ctx.seedPlan.rowCount;
     }
   } else {
     for (const ctx of createdContexts) { sql.push(...ctx.seedPlan.statements); seedRows += ctx.seedPlan.rowCount; }
   }
   const safeName = String(sourceName).replace(/[\r\n\u2028\u2029]/g, ' ');
-  return { sql: `-- PostgreSQL ${targetVersion} | Migration SQL Studio ${COMPILER_VERSION}\n-- Source: ${safeName}\nBEGIN;\nSET LOCAL standard_conforming_strings = on;\n\n${sql.join('\n\n')}\n\nCOMMIT;\n`, warnings, tables: [...tables], summary: { seedRows, destructive: warnings.some(w => w.code === 'DESTRUCTIVE_OPERATION'), creates: createdContexts.length } };
+  const summary = { seedRows, destructive: warnings.some(w => w.code === 'DESTRUCTIVE_OPERATION'), creates: createdContexts.length, ...(referenceContexts.size ? { referenceTables: referenceContexts.size } : {}) };
+  if (mysql) return { sql: mysqlSqlDocument(sql, targetVersion, safeName), warnings, tables: [...tables].map(name => name.startsWith('.') ? name.slice(1) : name), summary };
+  return { sql: `-- PostgreSQL ${targetVersion} | Migration SQL Studio ${COMPILER_VERSION}\n-- Source: ${safeName}\nBEGIN;\nSET LOCAL standard_conforming_strings = on;\n\n${sql.join('\n\n')}\n\nCOMMIT;\n`, warnings, tables: [...tables], summary };
 }

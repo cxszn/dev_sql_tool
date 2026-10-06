@@ -25,15 +25,28 @@ async function startDesktop() {
       return callback(...args);
     });
   }
-  handle('info', () => ({ ...api.getInfo({ executable: process.execPath, packaged: true }), defaults: {
-    ...api.getInfo().defaults,
-    inputDir: typeof preferences.inputDir === 'string' ? preferences.inputDir : '',
-    outputDir: typeof preferences.outputDir === 'string' ? preferences.outputDir : '',
-    targetVersion: [16, 18].includes(preferences.targetVersion) ? preferences.targetVersion : 16,
-  } }));
+  handle('info', () => {
+    const legacyReverse = preferences.direction === 'reverse';
+    const legacyDialect = preferences.dialect === 'mysql' ? 'mysql' : 'postgresql';
+    const formats = ['php', 'postgresql', 'mysql'];
+    const sourceFormat = formats.includes(preferences.sourceFormat) ? preferences.sourceFormat : legacyReverse ? legacyDialect : 'php';
+    const targetFormat = formats.includes(preferences.targetFormat) ? preferences.targetFormat : legacyReverse ? 'php' : legacyDialect;
+    const version = (format, supplied) => format === 'php' ? undefined : format === 'mysql'
+      ? (['5.7', '8.0', '8.4'].includes(String(supplied)) ? String(supplied) : '8.4')
+      : ([16, 18].includes(supplied) ? supplied : 16);
+    return { ...api.getInfo({ executable: process.execPath, packaged: true }), defaults: {
+      ...api.getInfo().defaults, sourceFormat, targetFormat,
+      sourceVersion: version(sourceFormat, preferences.sourceVersion ?? (legacyReverse ? preferences.targetVersion : undefined)),
+      targetVersion: version(targetFormat, preferences.targetVersion),
+      inputDir: typeof preferences.inputDir === 'string' ? preferences.inputDir : '',
+      outputDir: typeof preferences.outputDir === 'string' ? preferences.outputDir : '',
+      inputMode: preferences.inputMode === 'files' ? 'files' : 'directory',
+      sourceFiles: Array.isArray(preferences.sourceFiles) ? preferences.sourceFiles.filter(file => typeof file === 'string') : [],
+    } };
+  });
   handle('choose', async (kind) => {
     const result = await dialog.showOpenDialog(win, {
-      title: kind === 'input' ? '选择 migrations 文件夹' : kind === 'reverse-output' ? '选择 PHP migration 输出文件夹' : kind === 'ide-sdk' ? '选择项目目录，导出 IDE 提示包' : '选择 SQL 输出文件夹',
+      title: kind === 'input' ? '选择 migrations 文件夹' : kind === 'reverse-input' ? '选择 SQL 输入文件夹' : kind === 'reverse-output' ? '选择 PHP migration 输出文件夹' : kind === 'ide-sdk' ? '选择项目目录，导出 IDE 提示包' : '选择 SQL 输出文件夹',
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
     });
     if (result.canceled) return null;
@@ -44,21 +57,37 @@ async function startDesktop() {
     const result = await dialog.showOpenDialog(win, { title: '选择 PostgreSQL SQL 文件', filters: [{ name: 'PostgreSQL SQL', extensions: ['sql'] }], properties: ['openFile', 'multiSelections', 'dontAddToRecent'] });
     return result.canceled ? null : result.filePaths;
   });
-  for (const action of ['preview', 'convert', 'previewReverse', 'convertReverse']) {
+  handle('choose-source-files', async (extension) => {
+    if (!['php', 'sql'].includes(extension)) throw new Error('只支持选择 PHP 或 SQL 来源文件。');
+    const type = extension.toUpperCase();
+    const result = await dialog.showOpenDialog(win, {
+      title: `选择一个或多个 ${type} 文件`,
+      filters: [{ name: `${type} 文件`, extensions: [extension] }],
+      properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+    });
+    return result.canceled ? null : result.filePaths;
+  });
+  for (const action of ['preview', 'convert', 'previewReverse', 'convertReverse', 'previewConversion', 'convertConversion']) {
     handle(action, async (options) => {
       if (busy) return { ok: false, files: [], diagnostics: [{ code: 'BUSY', message: '一个批次正在运行，请稍候。' }] };
       busy = true;
       try {
-        const method = { preview: 'previewDirectory', convert: 'convertDirectory', previewReverse: 'previewReverse', convertReverse: 'convertReverse' }[action];
+        const method = { preview: 'previewDirectory', convert: 'convertDirectory', previewReverse: 'previewReverse', convertReverse: 'convertReverse', previewConversion: 'previewConversion', convertConversion: 'convertConversion' }[action];
         const result = await api[method](options);
         if (result.ok) {
           allowedOutput.add(path.resolve(options.outputDir));
-          if (action === 'preview' || action === 'convert') {
-            preferences = { inputDir: options.inputDir, outputDir: options.outputDir, targetVersion: options.targetVersion };
-            await fs.mkdir(path.dirname(preferencePath), { recursive: true });
-            // 配置值只用于当前会话，不写到用户设置。
-            await fs.writeFile(preferencePath, JSON.stringify(preferences), 'utf8').catch(() => {});
-          }
+          preferences = {
+            direction: action.endsWith('Reverse') ? 'reverse' : 'forward',
+            sourceFormat: options.sourceFormat ?? (action.endsWith('Reverse') ? options.dialect ?? 'postgresql' : 'php'),
+            targetFormat: options.targetFormat ?? (action.endsWith('Reverse') ? 'php' : options.dialect ?? 'postgresql'),
+            sourceVersion: options.sourceVersion ?? (action.endsWith('Reverse') ? options.targetVersion : undefined),
+            inputMode: options.sourceFiles ? 'files' : 'directory',
+            inputDir: options.inputDir ?? '', sourceFiles: options.sourceFiles ?? [],
+            outputDir: options.outputDir, targetVersion: options.targetVersion,
+          };
+          await fs.mkdir(path.dirname(preferencePath), { recursive: true });
+          // 配置 JSON 只用于当前会话，不写到用户设置。
+          await fs.writeFile(preferencePath, JSON.stringify(preferences), 'utf8').catch(() => {});
         }
         return result;
       } finally { busy = false; }
@@ -69,7 +98,8 @@ async function startDesktop() {
     if (busy) throw new Error('一个操作正在运行，请稍候。');
     busy = true;
     try {
-      const result = await api.exportIdeSdk({ outputDir: options?.outputDir, inputDir: options?.inputDir || preferences.inputDir || undefined });
+      const phpDirectory = preferences.sourceFormat === 'php' ? preferences.inputDir : preferences.targetFormat === 'php' ? preferences.outputDir : undefined;
+      const result = await api.exportIdeSdk({ outputDir: options?.outputDir, inputDir: options?.inputDir || phpDirectory || undefined });
       if (result.ok) allowedOutput.add(path.resolve(result.path));
       return result;
     } finally { busy = false; }

@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { APP_ROOT, getInfo, getTemplate, previewDirectory, convertDirectory, previewReverse, convertReverse, exportIdeSdk } from '../src/api.js';
+import { APP_ROOT, getInfo, getTemplate, previewDirectory, convertDirectory, previewReverse, convertReverse, previewConversion, convertConversion, exportIdeSdk } from '../src/api.js';
 
 const token = randomBytes(24).toString('hex');
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
@@ -15,7 +15,9 @@ const bridge = `(() => {
   window.studio = {
     getInfo: () => call('info'), preview: (o) => call('preview', o), convert: (o) => call('convert', o),
     previewReverse: (o) => call('previewReverse', o), convertReverse: (o) => call('convertReverse', o),
+    previewConversion: (o) => call('previewConversion', o), convertConversion: (o) => call('convertConversion', o),
     chooseSqlFiles: async () => { throw new Error('Chrome 验证模式请填写 SQL 文件的绝对路径，每行一个；桌面软件支持原生多选。'); },
+    chooseSourceFiles: async () => { throw new Error('Chrome 验证模式请填写一个或多个文件的绝对路径，每行一个；桌面软件支持原生文件选择。'); },
     getTemplate: (id) => call('template', {id}),
     exportIdeSdk: (o) => call('exportIdeSdk', o),
     chooseDirectory: async () => { throw new Error('Chrome 验证模式请直接填写目录；桌面软件支持原生文件夹选择。'); },
@@ -40,17 +42,17 @@ const server = http.createServer(async (request, response) => {
       const action = request.url.slice('/api/'.length);
       if (action === 'info') return send(200, getInfo());
       if (action === 'template') return send(200, await getTemplate(body.id));
-      if (['preview', 'convert', 'previewReverse', 'convertReverse', 'exportIdeSdk'].includes(action)) {
+      if (['preview', 'convert', 'previewReverse', 'convertReverse', 'previewConversion', 'convertConversion', 'exportIdeSdk'].includes(action)) {
         if (busy) return send(409, { message: '批次正在运行。' });
         busy = true;
-        try { return send(200, await ({ preview: previewDirectory, convert: convertDirectory, previewReverse, convertReverse, exportIdeSdk })[action](body)); }
+        try { return send(200, await ({ preview: previewDirectory, convert: convertDirectory, previewReverse, convertReverse, previewConversion, convertConversion, exportIdeSdk })[action](body)); }
         finally { busy = false; }
       }
       return send(404, { message: '未知操作。' });
     }
     if (request.method !== 'GET') return send(405, { message: 'Method not allowed' });
     if (request.url === '/bridge.js') return send(200, bridge, mime['.js']);
-    const filename = { '/': 'index.html', '/index.html': 'index.html', '/styles.css': 'styles.css', '/app.js': 'app.js' }[request.url];
+    const filename = { '/': 'index.html', '/index.html': 'index.html', '/styles.css': 'styles.css', '/app.js': 'app.js', '/workbench-state.js': 'workbench-state.js', '/conversion-feedback.js': 'conversion-feedback.js' }[request.url];
     if (!filename) return send(404, { message: 'Not found' });
     let content = await fs.readFile(path.join(APP_ROOT, 'src/renderer', filename), 'utf8');
     if (filename === 'index.html') content = content.replace('</head>', '<script src="/bridge.js"></script></head>');

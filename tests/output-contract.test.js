@@ -49,7 +49,7 @@ function assertContract(result) {
 }
 
 test('approved output style applies consistently to PG16/18 API', () => {
-  assert.equal(VERSION, '0.5.0');
+  assert.equal(VERSION, '0.8.2');
   for (const targetVersion of [16, 18]) assertContract(validatePhp({ source, targetVersion }));
 });
 

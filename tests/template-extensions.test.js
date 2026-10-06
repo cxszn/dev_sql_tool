@@ -28,7 +28,7 @@ async function fixture(t) {
 }
 
 test('seeded template is discoverable, uses safe default, and follows custom table name', async () => {
-  assert.equal(VERSION, '0.5.0');
+  assert.equal(VERSION, '0.8.2');
   const template = await getTemplate('seeded', { targetVersion: 18, tableName: 'demo_seed_renamed' });
   assert.match(template.content, /exists_drop\s*=\s*false/);
   assert.match(template.sql, /INSERT INTO "public"\."demo_seed_renamed"/);

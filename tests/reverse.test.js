@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reverseSql } from '../src/core/reverse.js';
+import { convertPhp } from '../src/core/converter.js';
 
 const source = `DROP TABLE IF EXISTS demo;
 DROP SEQUENCE IF EXISTS demo_seq;
@@ -16,7 +17,9 @@ for (const targetVersion of [16, 18]) test(`reverse preserves schema, initial da
   const result = await reverseSql(source, { targetVersion, sourceName: 'demo.sql' });
   assert.equal(result.verification.semanticEqual, true);
   assert.equal(result.summary.seedRows, 2);
-  assert.match(result.php, /startingValue\(4\)/);
+  assert.match(result.php, /\$table->id\(\)/);
+  assert.doesNotMatch(result.php, /startingValue/);
+  assert.match(convertPhp(result.php, { targetVersion }).sql, /START WITH 4;/);
   assert.match(result.php, /timestamp\('created_at', null\)/);
   assert.match(result.php, /uniqueIndex/);
   assert.match(result.php, /O\\'Reilly/);
@@ -53,10 +56,13 @@ test('rejects destructive lifecycle reordering and preserves drop flags', async 
 
 test('retains independent unique indexes, index comments and wider sequence types', async () => {
   const result = await reverseSql(`CREATE SEQUENCE demo_seq START WITH 42; CREATE TABLE demo(id int4 NOT NULL DEFAULT nextval('demo_seq'::regclass), title varchar(10)); ALTER SEQUENCE demo_seq OWNED BY demo.id; ALTER TABLE demo ADD CONSTRAINT demo_pk PRIMARY KEY(id); CREATE UNIQUE INDEX demo_title ON demo(title); COMMENT ON INDEX demo_title IS '索引注释';`, { targetVersion: 16 });
-  assert.match(result.php, /increments\('id'\)->sequenceType\('int8'\)->startingValue\(42\)/);
+  assert.match(result.php, /increments\('id'\)->sequenceType\('int8'\)/);
+  assert.doesNotMatch(result.php, /startingValue/);
   assert.match(result.php, /primary\(\['id'\], 'demo_pk'\)/);
   assert.match(result.php, /indexComment\('demo_title', '索引注释'\)/);
-  assert.equal(result.verification.semanticEqual, true);
+  assert.equal(result.verification.semanticEqual, null);
+  assert.equal(result.verification.normalizedSemanticEqual, true);
+  assert.deepEqual(result.verification.normalizations, [{ table: 'public.demo', column: 'id', sequence: 'public.demo_seq', originalStart: '42', generatedStart: '1' }]);
 });
 
 test('late sequence default can merge when every prior seed row provides the id', async () => {

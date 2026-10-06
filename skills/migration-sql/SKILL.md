@@ -1,48 +1,54 @@
 ---
 name: migration-sql
-description: 使用 Migration SQL Studio 在 PostgreSQL 16/18 SQL 与 PHP migration 之间双向转换，编写 up、静态 data 和受支持扩展。适用于模板、已有 SQL 逆向、往返语义比较、预览与文件保护；不执行数据库迁移或任意 PHP 程序。
+description: 使用 Migration SQL Studio 编写静态 PHP migration，或转换 PHP、PostgreSQL 16/18、MySQL 5.7/8.0/8.4 文件。适用于模板、结构与种子分文件的 SQL 逆向、SQL 跨库与跨版本转换、语义核对及文件保护；不执行 PHP 或数据库迁移。
 ---
 
-# PHP ↔ PostgreSQL SQL
+# 静态迁移编写与转换
 
-新写或重新生成的 PHP 统一导入 `SqlStudio\Migrations\Migration`、`SqlStudio\Schema\Blueprint` 和 `SqlStudio\Schema\Schema`。IDE 提示接入先读取 `migration://ide-sdk`，再用 `migration_export_ide_sdk` 导出到迁移输入目录之外；SDK 只供索引，仍由客户端静态转换。
+## 确定输入和目标
 
-先读取 `migration_capabilities`，确认方向和目标版本；反向另核对其中 `reverse`。需要字段、扩展或比较边界时读取 `migration://guide`。新写 PHP 时通过 `migration://templates` 选择模板，再用 `migration_template` 取内容。能力、参数和错误以当前 MCP `tools/list` 返回的定义为准。
+1. 读取 `migration_capabilities` 和当前 MCP `tools/list`。复用用户已提供的来源格式、版本、输出格式、版本和路径；SQL 侧版本必须明确，PHP 侧省略。PG 版本为数字 `16/18`，MySQL 为字符串 `5.7/8.0/8.4`。
+2. 输入选择 `inputDir` 或 `sourceFiles`，两者互斥。目录递归保留子路径；文件数组可含一个或多个绝对路径，同名输出冲突须处理。一个批次只使用一种 SQL 方言和版本。
+3. 需要 PHP 声明、类型、数据、重建或比较边界时，读取 `migration://guide`。SQL 来源另外核对 `capabilities.reverse` 或 `capabilities.mysqlReverse`。选择新模板时读取 `migration://templates`，再调用 `migration_template` 取内容。
 
-## PHP → SQL
+优先使用 `migration_conversion_preview` / `migration_conversion_convert`：传 `sourceFormat/targetFormat`、SQL 侧的 `sourceVersion/targetVersion`、输入选择、`outputDir` 和默认 `guard:true`。原方向入口仍可用；省略 dialect 的旧调用按 PostgreSQL 解释，MySQL 必须明确 `dialect:'mysql'`。
 
-1. 从用户目标确定目标版本 `16` 或 `18`、表名、字段契约、输入目录和输出目录。复用用户已给的选择。实际业务字段、NULL/default、金额单位、状态值、租户和逻辑删除契约不从示例推断。
-2. 用适合的模板编写 `up()`；需要初始数据时选择 `seeded` 并阅读指南中的 `data()` 与序列规则。需要另存模板时使用 `migration_write_template`；它只创建新 PHP，遇到已存在路径就选新文件名。按当前模板能力处理表名替换；动态 rules 模板通过配置 JSON 指定表名。
-3. 调用 `migration_validate` 检查 PHP，再用 `migration_preview` 检查整个输入目录，按下方基线规则设置 guard（默认 `true`）。逐个阅读文件、SQL、warnings 和 diagnostics；将错误定位到源文件和行号后修复，再预览。
-4. 只有当前预览成功且警告已向用户说明，才在用户授权的本地输出范围调用 `migration_convert`。报告实际 written/skipped、种子数据行数、重建目标、输出目录、备份目录和仍存限制。生成 SQL 与真实 PostgreSQL 导入是不同证据。
+## 编写 PHP
 
-## SQL → PHP
+1. 根据现有模型和用户要求确定表名、字段类型与长度、NULL/default、主键、索引及业务含义。金额单位、状态、租户与审计契约不从模板推断；仅对实质影响结果的缺失信息请求决策。
+2. 新文件统一使用 `SqlStudio\Migrations\Migration`、`SqlStudio\Schema\Blueprint`、`SqlStudio\Schema\Schema`。IDE 需求先读 `migration://ide-sdk`，再导出到迁移输入目录之外。SDK 只供索引，不在迁移中加入 require/autoload。
+3. 用 `up()` 写声明。初始数据放在唯一的 public、非 static、无参数 `data()`，方法体仅返回静态字面量。单表无键行列表要求唯一 create；多表使用表名到行列表的映射，每个目标须在本文件唯一创建且最终存在，或对应唯一 `Schema::seed` 完整结构参考。seed 只输出 INSERT，不产生 DDL 或重置序列，自增列必须逐行明确提供 ID；现库记录与约束仍需实际核实。保持表键、行和字段值，不靠删行处理错误。
+4. `config('key')` 使用显式 JSON 字符串映射，不执行项目配置或读取 `.env` 推断。新模板 `exists_drop=false`；只有明确需要重建才设 true，并报告实际 DROP 目标。正常 `down()` 不转换。
+5. 用 `migration_validate` 检查单份 PHP，再预览整个批次。另存内置模板使用 `migration_write_template`，同名路径不覆盖。
 
-默认 `public` 的PHP结构引用使用不带前缀的表/序列名称，包含Schema调用、外键目标及data表名键；保留非默认schema。不要对业务数据或注释做全局字符串替换。这个简写在本工具中仍指向public，不改变数据库归属。
+PostgreSQL 来源的默认 public 结构引用使用简洁名称；非默认 schema 保留。只修改结构名称，不全局替换业务字符串。新 PHP 使用 `id()` 等自增声明，统一省略 startingValue；回编起点按本文件显式 ID 的最大值加 1 推导，最低为 1。旧 PHP 的显式起点继续兼容读取，SQL → SQL 保留原起点；sequenceType 按来源保留。PG 普通自增使用有符号整数、显式序列和 OWNED BY。MySQL 使用 AUTO_INCREMENT 及自身类型；不能将两库取号行为视为完全等价。
 
-1. 复用用户指定的 SQL 文件清单、PG16/PG18 和 PHP 输出目录。每个 SQL 对应一个同名 PHP，保留中文文件名；没有用户另行要求时，不拆成逐表文件或增加 reset 文件。
-2. 使用 `migration_reverse_validate({source, sourceName, targetVersion})` 检查单份文本，或 `migration_reverse_preview({sourceFiles, outputDir, targetVersion, guard:true})` 只读预览整个批次。sourceFiles 是 SQL 绝对路径数组；工具会按目标主版本解析、生成 PHP、正向回编并比较受支持语义。
-3. 逐份检查 diagnostics、warnings、summary 和 verification，核对表/列/序列/索引/外键/数据行/DROP 统计与来源。显式 START、序列类型、时间精度、主键名、独立唯一索引/条件/方向、索引注释和数据都须保留。源 DROP 明确写入 up 并保留 DROP 顺序，不擅改为 exists_drop=true；源无 DROP/数据时不补造。
-4. 所有文件解析、往返语义和预检测通过，且本地输出已获用户授权时，使用相同选项调用 `migration_reverse_convert`。报告实际输出与备份路径，逐一说明未完成项。失败时保留错误，不改用 raw SQL、不跳过语句、不手工写 PHP 绕过比较。
+## 转换与核对
 
-`verification.semanticEqual` 只证明当前支持范围内的结构和逐表数据语义；类型别名、缺省 public、空白、COMMENT 位置、DDL 重组和事务包裹允许规范化。不能称原文逐字或逐句顺序一致，也不能称已导入或无损升级业务库。实际 parserVersion 与 databaseExecuted:false 一并用于说明验证范围。
+1. 调用统一 preview，只读预检整个批次。只有 INSERT 的 SQL 须同时选入对应结构，或使用包含两者的目录；遇到 UNRESOLVED_SQL_TABLE 先补全本批输入。同目录且已选的 `xxx.sql` 与 `xxx-seeders.sql` 精确配对优先，其余要求同名表结构唯一一致；歧义时缩小选择范围，不补读未选邻居或猜文件新旧。SQL → PHP 每份 SQL 对应一个同名 PHP，种子文件使用 seed 参考并保留自己的 data；结构文件不混入独立种子。SQL → SQL 保留 SQL 原名。
+2. 逐份阅读 diagnostics、warnings、summary 和 verification。核对实际 DDL 的表、列、主键、索引、外键、注释、自增/序列、DROP 和数据统计；`referenceTables` 单列参考表，`schemaDependencies` 核对结构来源及 sourceHash。源已有 DROP 明确保留在 up 中，保持 DROP 间顺序；源无 DROP 或数据不补造。
+3. SQL → PHP 未改变起点时要求 `semanticEqual:true`；重算起点时检查 `kind:normalized-auto-increment`、`semanticEqual:null`、`normalizedSemanticEqual:true`，逐项报告 normalizations 的原值、新值及 AUTO_INCREMENT_START_OMITTED 提示。PG 隐式取号值可能改变，不能宣称原始数据语义等价。同库 SQL → SQL 仍要求 `semanticEqual:true`。跨库检查来源 `sourceRoundTrip.semanticEqual:true`、目标 `syntaxValid:true` 和 `semanticEqual:null`，并说明兼容差异。空白、类型别名、默认 public、COMMENT 位置和受支持 DDL 重组可规范化；不承诺原文逐字一致。
+4. 全批预览通过后，在用户已授权的本地输出范围，以相同选项调用 convert。报告实际 written/skipped、输出和备份目录、统计、警告以及尚未验证的数据库行为。
 
-## 约束
+未知 PHP / SQL、无法表达的选项或无法保持的语义必须返回诊断。修复为明确支持的声明，或说明需要扩展能力；不能跳过语句、删字段/数据、加入 raw SQL 或用 AI 输出绕过检查。
 
-- 静态转换处理受支持的 `up()` 及静态模板扩展；动态分支、任意函数、`include/require/eval` 或缺少配置映射都应返回明确错误。修复为当前支持的声明式 PHP，或说明需要扩展能力；不能跳过未知语句来声称转换成功。
-- `config('permission.database.table')` 需要用户明确提供 `{"permission.database.table":"rules"}` 等映射。任何其他配置键也须显式映射；不执行项目配置 PHP、不读取 `.env` 寻找替代值。
-- `data()` 是唯一 public、非 static、无参数方法，方法体仅 return 静态字面量。单表无键行列表保留唯一 create 限制；多表用 `['表名'=>[[字段=>值]]]`，每个目标须在本文件唯一创建且最终存在，不能混入 Schema::table/rename。全部 DDL 后按映射键和行顺序 INSERT，不自动重排。列值为允许标量/null；错误不以删行掩盖。
-- 缺省新序列起点为 `max(1, 最大显式 ID + 1)`；显式 `startingValue(n)` 精确保留 START，不偷偷取更大值，冲突/耗尽时报错。`sequenceType` 保留源序列类型，范围同时受列与序列约束；不输出 setval，不校准现库。时间参数显式 null 保留无精度类型，省略仍为 0。
-- 索引方向使用结构化 asc/desc；独立唯一索引用 `uniqueIndex`，部分谓词只用受支持的 AND 等值映射；索引正式注释用 `indexComment`。自增 id 与同一 id 的显式命名 primary 可组合；任意 raw SQL 仍不允许。这些是工具 DSL 扩展，不表示其他 Hyperf 运行时可以直接执行生成 PHP。
-- `public bool $exists_drop = false` 是默认模板写法；只有用户明确需要重建 SQL 时才设为 `true`。它仅支持单一建表，生成表及工具本次创建序列的 DROP，不带 CASCADE，并显示实际目标和警告。相同名字不证明旧库对象属于此迁移。正常 `down()` 不转换、不执行，也不因被排除而告警。
-- 预检测是与上次成功转换的 PHP/SQL 双哈希基线比较。冲突时展示哪些文件改变、删除或未被记录；不得自动关闭 guard、清除清单或覆盖 SQL 来消除错误。用户已明确要求重新生成时，可设置 `guard: false` 重新预览，通过后以相同选项转换；由工具先备份被替换文件和旧清单，并报告备份路径。
-- 0.4.0 会因转换器版本变化阻止直接沿用旧输出基线。正向使用 .migration-sql-manifest.json，反向使用 .migration-php-manifest.json。优先选新输出目录比对，或按上条有意备份后再生成；不要承诺自动无损升级已有数据库。`guard` 控制本地文件保护，`exists_drop` 控制生成的 SQL，二者独立。
-- 工具只生成文件，不执行 PHP 或数据库 SQL；数据库连接、导入、删表与重置序列需要独立任务及授权。写模板的授权不等于执行数据库迁移。
-- 整数输出统一 `int8/int4/int2`，保留 public schema、COMMENT ON、OWNED BY 和事务。默认主键输出无自定义名称的 `PRIMARY KEY (...)`，由 PG 自动命名 `<表名>_pkey`；显式主键名保留。普通 id/bigIncrements/increments 等自增使用 PG 完整有符号范围，不隐含非负 CHECK 或 unsigned 警告；显式 unsigned 声明仍保留相应约束和警告。
-- 自增 `id` 使用显式 `<表名>_seq`；核对应用 `@KeySequence`。`useCurrent()` 不会自动维护每次更新的时间。
+## MySQL 与跨库限制
 
-## 无 MCP 时
+- 逆向自增须为 id 单字段整数主键，种子明确提供正整数 ID。只支持 InnoDB；省略 ENGINE 的源按 InnoDB 解释并警告。
+- MySQL 5.7 TIMESTAMP 必须显式 NULL，或 NOT NULL 加 DEFAULT；5.7 拒绝 DESC 索引和 0900 排序规则。未知 SET、可执行注释、逆向 CHECK、表达式/前缀索引、分区等按诊断处理。
+- MySQL 生成 SQL 保存原 SQL mode，追加 NO_BACKSLASH_ESCAPES / NO_AUTO_VALUE_ON_ZERO，设置 utf8mb4，尾部恢复 SQL mode；字符集不恢复。DDL 隐式提交，不能承诺整批数据库回滚。
+- MySQL ON UPDATE 转 PG、含时间字面值但缺来源时区的 TIMESTAMP 转 PG 会拒绝。字符集/排序/存储选项移植会警告。独立 PG 序列或不明确的命名空间映射不自动丢弃或推断。
 
-在 Migration SQL Studio 工程或解压目录中，先读取 `docs/migration-guide.md` 与当前 CLI `--help`，再走相同的模板、预览、修复、转换流程。未连接 MCP 时不要虚构工具调用结果。
+## 文件基线与 AI
 
-本文件是随软件交付的可安装技能。放在仓库中不代表已在用户的 AI 客户端安装或启用；启用状态须通过该客户端的技能发现结果核实。独立安装后优先使用 MCP 资源取得指南和模板，不依赖本技能目录之外的相对路径。
+预检测比较上次成功记录的源/输出双哈希、结构依赖哈希及转换选项，写出前复查是否并发修改。文件模式保持已登记文件全部入选；冲突时报告改动、删除、遗漏或版本差异。用户明确要求替换旧结果时，可用 `guard:false` 重新预览，再由工具备份后生成并报告备份路径。不得通过删除清单或自动关闭 guard 掩盖冲突。`guard` 保护本地文件，`exists_drop` 决定生成 SQL，二者独立。
+
+可选 AI 排版由桌面或 CLI 配置，默认关闭，预览也可能请求模型。小文件整份发送；大文件仅分块发送完整结构，INSERT / PHP data 原样保留本地，单个超大结构原样保留并报告。按结果的 strategy、保留数量和 applied 报告实际处理范围；失败整批不写，不自动重试请求，手动重试可复用已验缓存块。端点、超时及容量限制读取 `docs/mysql-and-ai.md`。MCP 不接收 AI 配置或密钥，不向用户索取聊天中的明文密钥。AI 仅允许通过本地 token / PHP 回编复核的排版和普通注释，不能改变业务结构、值或提高跨库等价保证。
+
+## 无 MCP 与交付边界
+
+无 MCP 时，在源码或便携目录读取 `docs/migration-guide.md`、`docs/mysql-and-ai.md` 和 CLI `--help`，走相同的预览、诊断、转换流程。未连接 MCP 不虚构调用结果。
+
+每次交付区分静态转换、语义比较、文件写出和真实数据库执行。此工具不执行 PHP 或 SQL，不连接数据库；实际数据库导入另按任务范围处理。
+
+这是随软件交付的可安装技能。文件存在不代表已在 AI 客户端安装或启用，须通过客户端技能发现核实。独立安装后优先使用 MCP 资源获取指南和模板。

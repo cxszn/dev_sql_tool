@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { convertPhp, COMPILER_VERSION } from './converter.js';
+import { MYSQL_COMPILER_VERSION } from './mysql-forward.js';
+import { normalizeTarget, validTarget } from './dialects.js';
 
 const MANIFEST = '.migration-sql-manifest.json';
 const LOCK = '.migration-sql.lock';
@@ -9,9 +11,12 @@ const RECLAIM_LOCK = '.migration-sql-reclaim.lock';
 const JOURNAL = '.migration-sql-transaction.json';
 const TRANSACTIONS = '.migration-sql-transactions';
 const BACKUPS = '.migration-sql-backups';
+const FILE_LIMIT = 32 * 1024 * 1024;
+const BATCH_LIMIT = 128 * 1024 * 1024;
 const PROFILES = {
   forward: { manifest: MANIFEST, extension: /\.sql$/i, content: 'sql' },
   reverse: { manifest: '.migration-php-manifest.json', extension: /\.php$/i, content: 'php' },
+  transcode: { manifest: '.sql-transcode-manifest.json', extension: /\.sql$/i, content: 'sql' },
 };
 const sha = value => createHash('sha256').update(value).digest('hex');
 const identity = value => path.resolve(value).toLowerCase();
@@ -72,7 +77,7 @@ async function snapshot(target, maxBytes = Infinity) {
   try {
     const stat = await fs.lstat(target);
     if (!stat.isFile()) fail('INVALID_FILE', '预期为普通文件，实际为目录或其他类型。', target);
-    if (stat.size > maxBytes) fail('SOURCE_TOO_LARGE', '单份 SQL 文件不得超过 32 MiB。', target);
+    if (stat.size > maxBytes) fail('SOURCE_TOO_LARGE', '单份输入文件不得超过 32 MiB。', target);
     let bytes;
     if (Number.isFinite(maxBytes)) {
       const handle = await fs.open(target, 'r');
@@ -87,7 +92,7 @@ async function snapshot(target, maxBytes = Infinity) {
           size += bytesRead;
         }
       } finally { await handle.close(); }
-      if (size > maxBytes) fail('SOURCE_TOO_LARGE', '读取期间 SQL 文件超过 32 MiB 限制。', target);
+      if (size > maxBytes) fail('SOURCE_TOO_LARGE', '读取期间输入文件超过 32 MiB 限制。', target);
       bytes = Buffer.concat(chunks, size);
     } else bytes = await fs.readFile(target);
     return { bytes, hash: sha(bytes) };
@@ -132,94 +137,189 @@ async function scan(inputDir, folder = '') {
 async function normalize(options) {
   if (!options || typeof options !== 'object') fail('INVALID_OPTIONS', '请选择迁移目录和输出目录。');
   const { inputDir, outputDir, targetVersion } = options;
-  for (const [key, value] of Object.entries({ inputDir, outputDir })) {
+  const fileMode = options.sourceFiles !== undefined;
+  if (fileMode && inputDir !== undefined) fail('INVALID_OPTIONS', '迁移目录和文件选择只能提供一种。');
+  for (const [key, value] of Object.entries(fileMode ? { outputDir } : { inputDir, outputDir })) {
     if (typeof value !== 'string' || !path.isAbsolute(value)) fail('INVALID_PATH', `${key} 必须为绝对路径。`);
   }
-  if (![16, 18].includes(targetVersion)) fail('INVALID_VERSION', '必须明确选择 PostgreSQL 16 或 18。');
+  const target = normalizeTarget(options.dialect, targetVersion);
   if (options.guard !== undefined && typeof options.guard !== 'boolean') fail('INVALID_GUARD', 'guard 必须为布尔值。');
   const config = options.config === undefined ? {} : options.config;
   if (!config || Array.isArray(config) || typeof config !== 'object') fail('INVALID_CONFIG', '配置必须为普通 JSON 对象。');
   const configJson = canonicalJson(config);
-  const input = path.resolve(inputDir);
   const output = path.resolve(outputDir);
-  if (overlaps(input, output) || overlaps(output, input)) fail('OVERLAPPING_DIRECTORIES', '迁移目录与输出目录必须相互独立，不能相同或互为父子目录。');
-  await assertSafePath(input);
   await assertSafePath(output);
-  if (!(await fs.stat(input)).isDirectory()) fail('INVALID_PATH', '迁移路径不是目录。', input);
   try {
     if (!(await fs.stat(output)).isDirectory()) fail('INVALID_PATH', '输出路径不是目录。', output);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  return { inputDir: input, outputDir: output, targetVersion, guard: options.guard ?? true, config: JSON.parse(configJson), configJson };
+  const common = { outputDir: output, ...target, compilerVersion: target.dialect === 'mysql' ? MYSQL_COMPILER_VERSION : COMPILER_VERSION, guard: options.guard ?? true, config: JSON.parse(configJson), configJson, ai: options.ai };
+  if (fileMode) {
+    if (!Array.isArray(options.sourceFiles) || !options.sourceFiles.length) fail('EMPTY_INPUT', '请至少选择一份 PHP 文件；不会覆盖现有基线。');
+    const sources = new Set();
+    const outputs = new Set();
+    const sourceFiles = [];
+    for (const supplied of options.sourceFiles) {
+      if (typeof supplied !== 'string' || !path.isAbsolute(supplied) || !/\.php$/i.test(supplied)) fail('INVALID_SOURCE', '每个输入都必须为绝对路径的 .php 文件。');
+      const sourcePath = path.resolve(supplied);
+      const sourceName = path.basename(sourcePath);
+      const name = outputName(sourceName);
+      if (!validRelative(sourceName) || !validRelative(name)) fail('INVALID_SOURCE_NAME', '文件名无法安全映射为 Windows SQL 文件。', sourcePath);
+      if (sources.has(identity(sourcePath)) || outputs.has(name.toLowerCase())) fail('OUTPUT_COLLISION', '选中的 PHP 文件具有重复名称或 Windows 大小写冲突。', sourcePath);
+      if (overlaps(output, sourcePath)) fail('OVERLAPPING_DIRECTORIES', '选中的 PHP 文件不能位于 SQL 输出目录内，请选择独立输出目录。', sourcePath);
+      sources.add(identity(sourcePath));
+      outputs.add(name.toLowerCase());
+      sourceFiles.push(sourcePath);
+    }
+    return { ...common, sourceFiles: sourceFiles.sort(), selectionMode: 'files' };
+  }
+  const input = path.resolve(inputDir);
+  if (overlaps(input, output) || overlaps(output, input)) fail('OVERLAPPING_DIRECTORIES', '迁移目录与输出目录必须相互独立，不能相同或互为父子目录。');
+  await assertSafePath(input);
+  if (!(await fs.stat(input)).isDirectory()) fail('INVALID_PATH', '迁移路径不是目录。', input);
+  return { ...common, inputDir: input, selectionMode: 'directory' };
 }
 
 function parseManifest(bytes) {
   if (!bytes) return null;
   let manifest;
   try { manifest = JSON.parse(bytes.toString('utf8')); } catch { fail('INVALID_MANIFEST', '基线清单无法解析，已停止以保护现有输出。'); }
-  if (!manifest || manifest.schemaVersion !== 1 || !Array.isArray(manifest.entries)
-    || ![16, 18].includes(manifest.targetVersion) || typeof manifest.compilerVersion !== 'string'
-    || typeof manifest.inputRoot !== 'string' || !path.isAbsolute(manifest.inputRoot)
+  const fileMode = manifest?.schemaVersion === 2 && manifest.selectionMode === 'files';
+  if (!manifest || (!fileMode && manifest.schemaVersion !== 1) || !Array.isArray(manifest.entries)
+    || !validTarget(manifest.dialect, manifest.targetVersion) || typeof manifest.compilerVersion !== 'string'
+    || (!fileMode && (typeof manifest.inputRoot !== 'string' || !path.isAbsolute(manifest.inputRoot)))
     || !manifest.config || Array.isArray(manifest.config) || typeof manifest.config !== 'object') fail('INVALID_MANIFEST', '基线清单格式不正确。');
   const sources = new Set();
   const outputs = new Set();
   for (const entry of manifest.entries) {
+    const sourceKey = fileMode && typeof entry?.sourcePath === 'string' ? identity(entry.sourcePath) : typeof entry?.sourceName === 'string' ? entry.sourceName.toLowerCase() : null;
     if (!entry || !validRelative(entry.sourceName) || !/\.php$/i.test(entry.sourceName)
+      || (fileMode && (typeof entry.sourcePath !== 'string' || !path.isAbsolute(entry.sourcePath)
+        || path.resolve(entry.sourcePath) !== entry.sourcePath || entry.sourceName !== path.basename(entry.sourcePath)))
       || !validRelative(entry.outputName) || entry.outputName !== outputName(entry.sourceName)
       || !isHash(entry.sourceHash) || !isHash(entry.outputHash)
-      || sources.has(entry.sourceName.toLowerCase()) || outputs.has(entry.outputName.toLowerCase())) fail('INVALID_MANIFEST', '基线清单包含无效、重复或越界的文件映射。');
-    sources.add(entry.sourceName.toLowerCase());
+      || sources.has(sourceKey) || outputs.has(entry.outputName.toLowerCase())) fail('INVALID_MANIFEST', '基线清单包含无效、重复或越界的文件映射。');
+    sources.add(sourceKey);
     outputs.add(entry.outputName.toLowerCase());
   }
   return manifest;
 }
 
+async function checkSelectedSources(sourceFiles) {
+  let total = 0;
+  const checked = new Set();
+  for (const sourcePath of sourceFiles) {
+    await assertSafePath(sourcePath);
+    let stat;
+    try { stat = await fs.lstat(sourcePath); } catch (error) {
+      if (error.code === 'ENOENT') fail('SOURCE_DELETED', '选中的 PHP 文件不存在或已被删除。', sourcePath);
+      throw error;
+    }
+    if (!stat.isFile()) fail('INVALID_SOURCE', '请选择普通 PHP 文件。', sourcePath);
+    if (stat.size > FILE_LIMIT) fail('SOURCE_TOO_LARGE', '单份 PHP 文件不得超过 32 MiB。', sourcePath);
+    total += stat.size;
+    if (total > BATCH_LIMIT) fail('BATCH_TOO_LARGE', '选中的 PHP 文件总大小不得超过 128 MiB。');
+    // 逆向发布可能以任一祖先目录为输出根；只检查事务标记，不扫描或读取其他 PHP。
+    let folder = path.dirname(sourcePath);
+    while (!checked.has(identity(folder))) {
+      checked.add(identity(folder));
+      try { await checkIdle(folder); } catch (error) {
+        if (['RECOVERY_REQUIRED', 'WORKSPACE_LOCKED'].includes(error.code)) {
+          error.message = 'PHP 输入文件所在目录正在生成或存在未完成事务，请先结束或恢复对应转换任务。';
+          error.file = folder;
+        }
+        throw error;
+      }
+      const parent = path.dirname(folder);
+      if (parent === folder) break;
+      folder = parent;
+    }
+  }
+}
+
 async function prepare(options, report) {
-  try { await checkIdle(options.inputDir); }
+  const fileMode = options.selectionMode === 'files';
+  try {
+    if (fileMode) await checkSelectedSources(options.sourceFiles);
+    else await checkIdle(options.inputDir);
+  }
   catch (error) {
     if (['RECOVERY_REQUIRED', 'WORKSPACE_LOCKED'].includes(error.code)) {
       error.message = 'PHP 输入目录正在生成或存在未完成事务，请先在对应转换入口结束或恢复任务，再读取迁移文件。';
-      error.file = options.inputDir;
+      error.file ??= options.inputDir;
     }
     throw error;
   }
-  const sourceNames = await scan(options.inputDir);
+  const sourceNames = fileMode ? options.sourceFiles.map(source => path.basename(source)) : await scan(options.inputDir);
   if (!sourceNames.length) fail('EMPTY_INPUT', '迁移目录中没有 PHP 文件；不会覆盖现有基线。');
   const snapshots = new Map();
+  const snapshotLimits = fileMode ? new Map(options.sourceFiles.map(source => [source, FILE_LIMIT])) : undefined;
+  let totalBytes = 0;
   const track = async target => {
-    if (!snapshots.has(target)) snapshots.set(target, await snapshot(target));
+    if (!snapshots.has(target)) {
+      const isSource = snapshotLimits?.has(target);
+      const limit = isSource ? Math.min(FILE_LIMIT, BATCH_LIMIT - totalBytes) : undefined;
+      let saved;
+      try { saved = await snapshot(target, limit); } catch (error) {
+        if (isSource && limit < FILE_LIMIT && error.code === 'SOURCE_TOO_LARGE') fail('BATCH_TOO_LARGE', '读取期间 PHP 总大小超过 128 MiB，整批中断。');
+        throw error;
+      }
+      if (isSource) totalBytes += saved.bytes?.length || 0;
+      snapshots.set(target, saved);
+    }
     return snapshots.get(target);
   };
   const manifestPath = path.join(options.outputDir, MANIFEST);
   const previous = await track(manifestPath);
   const manifest = parseManifest(previous.bytes);
+  const sameMode = !manifest || fileMode === (manifest.schemaVersion === 2);
   const outputs = new Set();
   const names = new Set();
   const entries = [];
-  for (const sourceName of sourceNames) {
+  for (const [index, sourceName] of sourceNames.entries()) {
     const name = outputName(sourceName);
     if (!validRelative(name) || outputs.has(name.toLowerCase()) || names.has(sourceName.toLowerCase())) fail('OUTPUT_COLLISION', '文件名映射产生 Windows 大小写冲突或无效输出路径。', sourceName);
     outputs.add(name.toLowerCase());
     names.add(sourceName.toLowerCase());
-    const source = await track(path.join(options.inputDir, ...sourceName.split('/')));
+    const sourcePath = fileMode ? options.sourceFiles[index] : path.join(options.inputDir, ...sourceName.split('/'));
+    const source = await track(sourcePath);
     if (!source.bytes) fail('SOURCE_CHANGED', '扫描期间迁移文件被删除，请重新运行。', sourceName);
     try {
-      const converted = convertPhp(source.bytes.toString('utf8'), { targetVersion: options.targetVersion, config: options.config, sourceName });
+      let sourceText;
+      try { sourceText = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes); }
+      catch { fail('UNSUPPORTED_ENCODING', 'PHP 文件必须为有效 UTF-8；请明确转换编码后再试。', sourceName); }
+      const converted = convertPhp(sourceText, { dialect: options.dialect, targetVersion: options.targetVersion, config: options.config, sourceName });
+      let sql = converted.sql;
+      let aiVerification;
+      if (options.ai?.enabled) {
+        const { formatWithAi } = await import('./ai-format.js');
+        const formatted = await formatWithAi({ content: sql, format: options.dialect, targetVersion: options.targetVersion, sourceName, config: options.config, ai: options.ai });
+        if (typeof formatted.content !== 'string' || !formatted.content || formatted.verification?.semanticEqual !== true) fail('AI_VERIFICATION_FAILED', 'AI 排版结果未通过语义验证，禁止输出。', sourceName);
+        sql = formatted.content;
+        aiVerification = { passed: true, ...formatted.verification };
+      }
       const output = await track(path.join(options.outputDir, ...name.split('/')));
-      const outputHash = sha(converted.sql);
-      const file = { sourceName, outputName: name, sql: converted.sql, status: output.hash === outputHash ? 'unchanged' : output.hash ? 'replace' : 'new', warnings: converted.warnings || [], summary: converted.summary };
+      const outputHash = sha(sql);
+      const file = { sourceName, ...(fileMode ? { sourcePath } : {}), outputName: name, sql, ...(aiVerification ? { aiVerification } : {}), status: output.hash === outputHash ? 'unchanged' : output.hash ? 'replace' : 'new', warnings: converted.warnings || [], summary: converted.summary };
       report.files.push(file);
-      entries.push({ sourceName, outputName: name, sourceHash: source.hash, outputHash });
+      entries.push({ ...(fileMode ? { sourcePath } : {}), sourceName, outputName: name, sourceHash: source.hash, outputHash });
     } catch (error) {
       report.diagnostics.push(diagnostic(Object.assign(error, { file: sourceName })));
     }
   }
   if (manifest && options.guard) {
-    if (identity(manifest.inputRoot) !== identity(options.inputDir)) report.diagnostics.push({ code: 'BASELINE_INPUT_CHANGED', message: '输入目录与已记录基线不同；关闭预检测可备份后重新生成。' });
-    if (manifest.targetVersion !== options.targetVersion || manifest.compilerVersion !== COMPILER_VERSION || canonicalJson(manifest.config) !== options.configJson) report.diagnostics.push({ code: 'BASELINE_OPTIONS_CHANGED', message: 'PostgreSQL 版本、配置或转换器版本已改变；关闭预检测可备份后重新生成。' });
+    if (!sameMode) report.diagnostics.push({ code: 'BASELINE_MODE_CHANGED', message: '输入模式与已记录基线不同；请选择新输出目录，或关闭预检测以备份旧基线后重新生成。' });
+    if (!fileMode && sameMode && identity(manifest.inputRoot) !== identity(options.inputDir)) report.diagnostics.push({ code: 'BASELINE_INPUT_CHANGED', message: '输入目录与已记录基线不同；关闭预检测可备份后重新生成。' });
+    if ((manifest.dialect ?? 'postgresql') !== options.dialect || manifest.targetVersion !== options.targetVersion || manifest.compilerVersion !== options.compilerVersion || canonicalJson(manifest.config) !== options.configJson) report.diagnostics.push({ code: 'BASELINE_OPTIONS_CHANGED', message: '数据库类型、版本、配置或转换器版本已改变；关闭预检测可备份后重新生成。' });
+    const selected = fileMode ? new Map(options.sourceFiles.map(source => [identity(source), source])) : null;
     for (const entry of manifest.entries) {
-      const source = await track(path.join(options.inputDir, ...entry.sourceName.split('/')));
+      // 文件模式的清单只能检查本次选择的源路径；模式不同时也不扩大读取范围。
+      const sourcePath = sameMode ? fileMode ? selected.get(identity(entry.sourcePath)) : path.join(options.inputDir, ...entry.sourceName.split('/')) : null;
+      if (!sourcePath) report.diagnostics.push({ code: 'SOURCE_NOT_SELECTED', message: '已登记的 PHP 未包含在当前选择中；保持预检测时须选择全部已登记文件。', file: entry.sourceName });
+      else {
+        const source = await track(sourcePath);
+        if (source.hash !== entry.sourceHash) report.diagnostics.push({ code: source.hash ? 'SOURCE_CHANGED' : 'SOURCE_DELETED', message: source.hash ? '已转换的 PHP 文件被修改，整批中断。' : '已转换的 PHP 文件被删除，整批中断。', file: entry.sourceName });
+      }
       const output = await track(path.join(options.outputDir, ...entry.outputName.split('/')));
-      if (source.hash !== entry.sourceHash) report.diagnostics.push({ code: source.hash ? 'SOURCE_CHANGED' : 'SOURCE_DELETED', message: source.hash ? '已转换的 PHP 文件被修改，整批中断。' : '已转换的 PHP 文件被删除，整批中断。', file: entry.sourceName });
       if (output.hash !== entry.outputHash) report.diagnostics.push({ code: output.hash ? 'OUTPUT_CHANGED' : 'OUTPUT_DELETED', message: output.hash ? '已生成的 SQL 文件被修改，整批中断。' : '已生成的 SQL 文件被删除，整批中断。', file: entry.outputName });
     }
   }
@@ -231,7 +331,17 @@ async function prepare(options, report) {
       if (registered.has(entry.outputName) && output.hash === manifest.entries.find(item => item.outputName === entry.outputName).outputHash && output.hash !== entry.outputHash) report.diagnostics.push({ code: 'COMPILER_OUTPUT_CHANGED', message: '相同基线生成了不同内容，请关闭预检测以备份后重新生成。', file: entry.outputName });
     }
   }
-  return { options, sourceNames, snapshots, entries, manifestBytes: Buffer.from(`${JSON.stringify({ schemaVersion: 1, compilerVersion: COMPILER_VERSION, inputRoot: options.inputDir, targetVersion: options.targetVersion, config: options.config, entries }, null, 2)}\n`) };
+  const nextManifest = {
+    schemaVersion: fileMode ? 2 : 1, compilerVersion: options.compilerVersion,
+    ...(fileMode ? { selectionMode: 'files' } : { inputRoot: options.inputDir }),
+    ...(options.dialect === 'postgresql' ? {} : { dialect: options.dialect }),
+    targetVersion: options.targetVersion, config: options.config, entries,
+  };
+  return {
+    options, sourceNames, snapshots, entries, snapshotLimits,
+    ...(fileMode ? { verify: () => checkSelectedSources(options.sourceFiles) } : {}),
+    manifestBytes: Buffer.from(`${JSON.stringify(nextManifest, null, 2)}\n`),
+  };
 }
 
 async function verifyPlan(plan, changed = new Map()) {
@@ -482,7 +592,7 @@ async function checkIdle(outputDir) {
   if ((await snapshot(path.join(outputDir, LOCK))).hash) fail('WORKSPACE_LOCKED', '输出目录存在转换锁，请等待当前任务结束；异常退出后可点击转换恢复。');
 }
 
-// 两个转换方向共用同一发布与恢复实现，调用者仅提供自己的输入校验及文件内容。
+// 各转换方向共用发布与恢复实现，调用者仅提供自己的输入校验及文件内容。
 export const workspaceStorage = Object.freeze({ assertSafePath, snapshot, validRelative, sha, identity, isHash, fail, diagnostic, result, acquireLock, recover, commit, checkIdle });
 
 export async function previewDirectory(rawOptions) {

@@ -12,7 +12,7 @@ return new class extends Migration {
     {
         Schema::create('demo_audit', static function (Blueprint $table) {
             $table->comment('芋道机构业务表审计字段示例');
-            $table->bigIncrements('id')->comment('主键编号，序列名须与实体 KeySequence 一致');
+            $table->id()->comment('主键编号，序列名须与实体 KeySequence 一致');
             // 机构业务表需要租户上下文；全局共享表应另行设计。
             $table->bigInteger('tenant_id')->comment('所属机构租户编号，由授权上下文填写');
             $table->string('creator', 64)->default('')->comment('创建者标识');

@@ -14,7 +14,7 @@ const integerTypes = new Set(['int2', 'int4', 'int8']);
 const numericTypes = new Set([...integerTypes, 'numeric', 'float4', 'float8']);
 
 /** 使用目标主版本 PostgreSQL 解析器构建可比较的结构和数据模型，不执行 SQL。 */
-export async function parseSqlModel(source, targetVersion) {
+export async function parseSqlModel(source, targetVersion, { schemaContext } = {}) {
   if (![16, 18].includes(targetVersion)) throw new ReverseError('UNSUPPORTED_VERSION', 'PostgreSQL 版本必须是 16 或 18');
   if (typeof source !== 'string' || !source.trim()) throw new ReverseError('INVALID_SOURCE', 'SQL 源码不能为空');
   let tree;
@@ -120,8 +120,32 @@ export async function parseSqlModel(source, targetVersion) {
   };
   const table = key => {
     const result = tables.get(key);
-    if (!result) fail('UNRESOLVED_SQL_TABLE', '语句引用了本文件尚未声明的表');
+    if (!result || result.reference) fail('UNRESOLVED_SQL_TABLE', 'DDL 语句引用了本文件尚未声明的表；外部结构只可用于 INSERT 数据校验');
     return result;
+  };
+  const indexRelationName = index => `${index.table.slice(0, index.table.lastIndexOf('.') + 1)}${index.name}`;
+  const insertTable = key => {
+    if (tables.has(key)) return tables.get(key);
+    if (created.has(key)) fail('UNSUPPORTED_LIFECYCLE', '外部引用表与本文件声明的对象名称冲突');
+    let context;
+    try { context = schemaContext?.get(key); }
+    catch (error) { if (error instanceof ReverseError && !error.line) error.line = currentLine; throw error; }
+    if (!context) fail('UNRESOLVED_SQL_TABLE', `INSERT 引用的表 ${key} 缺少结构；请同时选入包含对应 CREATE TABLE 的结构 SQL 文件`);
+    if (context.table?.name !== key || context.table.reference) fail('INVALID_SCHEMA_CONTEXT', 'INSERT 的结构上下文必须来自同名 CREATE TABLE');
+    const relatedSequences = (context.sequences ?? []).filter(sequence => sequence.ownedBy?.table === key);
+    if (dropped.has(key) || relatedSequences.some(sequence => dropped.has(sequence.name))) fail('UNSUPPORTED_LIFECYCLE', '不能先删除外部引用表或其序列，再使用结构参考插入数据');
+    const owner = structuredClone({ ...context.table, rows: [] }); owner.reference = true;
+    for (const original of relatedSequences) {
+      if (created.has(original.name)) fail('UNSUPPORTED_LIFECYCLE', '外部引用表的序列与本文件声明的对象冲突');
+      const sequence = structuredClone(original); sequences.set(sequence.name, sequence); model.sequences.push(sequence); created.add(sequence.name);
+    }
+    tables.set(key, owner); model.tables.push(owner); created.add(key);
+    for (const original of (context.indexes ?? []).filter(index => index.table === key)) {
+      const relationName = indexRelationName(original);
+      if (created.has(relationName) || dropped.has(relationName)) fail('UNSUPPORTED_LIFECYCLE', '外部引用表的索引与本文件声明的对象名称冲突');
+      model.indexes.push(structuredClone(original)); created.add(relationName);
+    }
+    return owner;
   };
   const constraint = (node, owner, column) => {
     // PG18 在默认生效的 NOT NULL / 外键约束中增加该标记。
@@ -225,7 +249,7 @@ export async function parseSqlModel(source, targetVersion) {
     } else if (kind === 'AlterSeqStmt') {
       keys(node, ['sequence', 'options'], '修改序列');
       const sequence = sequences.get(name(node.sequence));
-      if (!sequence || node.options?.length !== 1 || node.options[0].DefElem?.defname !== 'owned_by') fail('UNSUPPORTED_SQL_SEQUENCE', '仅支持为本文件已创建序列设置 OWNED BY');
+      if (!sequence || tables.get(sequence.ownedBy?.table)?.reference || node.options?.length !== 1 || node.options[0].DefElem?.defname !== 'owned_by') fail('UNSUPPORTED_SQL_SEQUENCE', '仅支持为本文件已创建序列设置 OWNED BY');
       const parts = strings(node.options[0].DefElem.arg?.List?.items);
       if (parts.length < 2 || parts.length > 3 || sequence.ownedBy) fail('UNSUPPORTED_SQL_SEQUENCE', '序列所有权定义不受支持');
       sequence.ownedBy = { table: partsName(parts.slice(0, -1)), column: parts.at(-1) };
@@ -257,13 +281,15 @@ export async function parseSqlModel(source, targetVersion) {
         column.comment = node.comment ?? null;
       } else if (node.objtype === 'OBJECT_INDEX') {
         const fullName = partsName(parts), index = model.indexes.find(index => `${index.table.split('.')[0]}.${index.name}` === fullName);
-        if (!index) fail('UNSUPPORTED_SQL_INDEX', '注释引用尚未声明的索引');
+        if (!index || tables.get(index.table)?.reference) fail('UNSUPPORTED_SQL_INDEX', '注释引用本文件尚未声明的索引');
         index.comment = node.comment ?? null;
       } else fail('UNSUPPORTED_SQL_STATEMENT', '仅支持表、字段和索引注释');
     } else if (kind === 'IndexStmt') {
       keys(node, ['idxname', 'relation', 'accessMethod', 'indexParams', 'whereClause', 'unique'], '索引');
       if (!node.idxname || node.accessMethod !== 'btree') fail('UNSUPPORTED_SQL_INDEX', '索引必须具名且使用 btree');
       const owner = table(name(node.relation));
+      const relationName = indexRelationName({ table: owner.name, name: node.idxname });
+      if (created.has(relationName)) fail('UNSUPPORTED_LIFECYCLE', '索引与本文件声明或引用的对象名称冲突');
       if (model.indexes.some(index => index.name === node.idxname && index.table.split('.')[0] === owner.name.split('.')[0])) fail('UNSUPPORTED_SQL_INDEX', '索引名称重复');
       const columns = (node.indexParams ?? []).map(wrapped => {
         const item = wrapped.IndexElem;
@@ -275,10 +301,12 @@ export async function parseSqlModel(source, targetVersion) {
       if (new Set(where.map(part => part.column)).size !== where.length) fail('UNSUPPORTED_SQL_INDEX', '部分索引条件含重复字段');
       if (where.length && !node.unique) fail('UNSUPPORTED_SQL_INDEX', '当前仅支持唯一索引的部分条件');
       model.indexes.push({ name: node.idxname, table: owner.name, unique: node.unique ?? false, columns, where, comment: null });
+      created.add(relationName);
     } else if (kind === 'InsertStmt') {
+      currentLine = lineAt(node.relation.location ?? location);
       keys(node, ['relation', 'cols', 'selectStmt', 'override'], '初始化数据');
       if (node.override && node.override !== 'OVERRIDING_NOT_SET') fail('UNSUPPORTED_SQL_STATEMENT', '不支持 INSERT OVERRIDING');
-      const owner = table(name(node.relation)), select = node.selectStmt?.SelectStmt;
+      const owner = insertTable(name(node.relation)), select = node.selectStmt?.SelectStmt;
       if (model.dataOrder.at(-1) !== owner.name) {
         if (model.dataOrder.includes(owner.name)) fail('UNSUPPORTED_LIFECYCLE', '多表 INSERT 交错顺序无法用按表 data() 无损表示');
         model.dataOrder.push(owner.name);

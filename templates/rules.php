@@ -12,7 +12,7 @@ return new class extends Migration {
     {
         Schema::create(config('permission.database.table'), static function (Blueprint $table) {
             $table->comment('权限规则');
-            $table->bigIncrements('id')->comment('主键编号');
+            $table->id()->comment('主键编号');
             $table->string('ptype')->nullable()->comment('规则类型');
             $table->string('v0')->nullable()->comment('规则参数0');
             $table->string('v1')->nullable()->comment('规则参数1');

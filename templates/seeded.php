@@ -15,7 +15,7 @@ return new class extends Migration {
     {
         Schema::create('demo_seed', static function (Blueprint $table) {
             $table->comment('静态初始数据示例');
-            $table->bigIncrements('id')->comment('主键编号');
+            $table->id()->comment('主键编号');
             $table->string('name', 128)->comment('名称');
             $table->boolean('enabled')->default(true)->comment('是否启用');
             $table->timestamps();

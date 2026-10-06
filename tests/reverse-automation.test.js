@@ -40,19 +40,21 @@ async function fixture(t) {
 const cli = (...args) => spawnSync(process.execPath, ['src/cli.js', ...args], { encoding: 'utf8' });
 
 test('SQL API retains multi-table structure and values across both PostgreSQL versions', async () => {
-  assert.equal(VERSION, '0.5.0');
+  assert.equal(VERSION, '0.8.2');
   assert.ok(capabilities().reverse);
   for (const targetVersion of [16, 18]) {
     const result = await validateSql({ source: sql, sourceName: 'fixture.sql', targetVersion });
     assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
-    assert.equal(result.verification.semanticEqual, true);
+    assert.equal(result.verification.semanticEqual, null);
+    assert.equal(result.verification.normalizedSemanticEqual, true);
+    assert.equal(result.verification.normalizations[0].generatedStart, '8');
     assert.equal(result.summary.tables, 2);
     assert.equal(result.summary.seedRows, 2);
-    assert.match(result.php, /startingValue/);
+    assert.doesNotMatch(result.php, /startingValue/);
     assert.match(result.php, /uniqueIndex/);
     const back = validatePhp({ source: result.php, targetVersion });
     assert.equal(back.ok, true, JSON.stringify(back.diagnostics));
-    assert.match(back.sql, /START WITH 12/);
+    assert.match(back.sql, /START WITH 8/);
     assert.match(back.sql, /123456/);
     assert.match(back.sql, /CREATE UNIQUE INDEX/);
     assert.match(back.sql, /DESC/);
@@ -86,10 +88,13 @@ test('MCP reverse tools validate, preview and write PHP through the shared guard
   const client = new Client({ name: 'reverse-automation', version: '1.0.0' });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.resolve('src/mcp.js')], stderr: 'pipe' }));
   t.after(() => client.close());
-  assert.equal((await client.listTools()).tools.length, 10);
+  assert.equal((await client.listTools()).tools.length, 12);
   const validated = await client.callTool({ name: 'migration_reverse_validate', arguments: { source: sql, targetVersion: 18 } });
   assert.notEqual(validated.isError, true, validated.content?.[0]?.text);
-  assert.equal(JSON.parse(validated.content[0].text).verification.semanticEqual, true);
+  const normalized = JSON.parse(validated.content[0].text);
+  assert.equal(normalized.verification.semanticEqual, null);
+  assert.equal(normalized.verification.normalizedSemanticEqual, true);
+  assert.doesNotMatch(normalized.php, /startingValue/);
   const args = { sourceFiles: [item.input], outputDir: item.output, targetVersion: 16 };
   const preview = await client.callTool({ name: 'migration_reverse_preview', arguments: args });
   assert.notEqual(preview.isError, true, preview.content?.[0]?.text);

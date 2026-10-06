@@ -83,13 +83,13 @@ test('MCP真实stdio握手、工具、资源、提示词和文件输出', async 
   await client.connect(transport);
   t.after(() => client.close());
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 10);
+  assert.equal(tools.tools.length, 12);
   assert.equal(tools.tools.find((item) => item.name === 'migration_convert').annotations.readOnlyHint, false);
   assert.equal((await client.listResources()).resources.length, 3);
   assert.match((await client.readResource({ uri: 'migration://ide-sdk' })).contents[0].text, /SqlStudio/);
   const sdk = await client.callTool({ name: 'migration_export_ide_sdk', arguments: { outputDir: dir, inputDir: input } });
   assert.notEqual(sdk.isError, true, sdk.content?.[0]?.text);
-  assert.equal(JSON.parse(sdk.content[0].text).version, '0.5.0');
+  assert.equal(JSON.parse(sdk.content[0].text).version, '0.8.2');
   assert.match((await client.readResource({ uri: 'migration://guide' })).contents[0].text, /PostgreSQL/);
   assert.equal((await client.listPrompts()).prompts.length, 2);
   assert.match((await client.getPrompt({ name: 'author_migration', arguments: { requirement: '商品表', targetVersion: '16' } })).messages[0].content.text, /商品表/);
