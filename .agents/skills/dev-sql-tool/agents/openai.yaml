@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dev SQL Tool"
+  short_description: "用 Java 编写和审查 MySQL 迁移，按表核对字段、索引与数据范围"
+  default_prompt: "使用 $dev-sql-tool 检查当前项目的表结构与迁移，指出约束和风险，先不要写库。"

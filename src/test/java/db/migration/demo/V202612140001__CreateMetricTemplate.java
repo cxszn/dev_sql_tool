@@ -15,7 +15,7 @@ public class V202612140001__CreateMetricTemplate extends Migration {
             table.string("name", 100).comment("指标名称");
             table.tinyInteger("status").defaultValue(0).comment("0 启用，1 停用");
             table.string("remark", 255).nullable().comment("备注");
-            table.booleanColumn("deleted").defaultValue(false).comment("是否删除");
+            table.bool("deleted").defaultValue(false).comment("是否删除");
             table.datetimes();
             table.unique(columns("tenant_id", "code"), "uk_tenant_code");
             table.index(columns("tenant_id", "status"), "idx_status");

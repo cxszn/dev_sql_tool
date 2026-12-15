@@ -16,6 +16,7 @@ import java.util.Set;
 /** MySQL 列的完整定义，默认要求非空。 */
 public final class Column {
 
+    private static final Set<String> INTEGER_TYPES = Set.of("tinyint", "smallint", "mediumint", "int", "bigint");
     private static final Set<Class<?>> LITERAL_TYPES = Set.of(String.class, Boolean.class, Byte.class,
             Short.class, Integer.class, Long.class, Float.class, Double.class, BigDecimal.class, BigInteger.class,
             LocalDate.class, LocalTime.class, LocalDateTime.class);
@@ -58,7 +59,7 @@ public final class Column {
 
     /** 将整数或定点数声明为无符号。 */
     public Column unsigned() {
-        if (!type.endsWith("int") && !type.startsWith("decimal(")) {
+        if (!INTEGER_TYPES.contains(type) && !type.startsWith("decimal(")) {
             throw new IllegalStateException("unsigned() 仅适用于整数或定点数");
         }
         unsigned = true;
@@ -172,7 +173,7 @@ public final class Column {
 
     /** 将整数列声明为自增列，新增列时同时设置主键。 */
     public Column autoIncrement() {
-        if (!type.endsWith("int")) {
+        if (!INTEGER_TYPES.contains(type)) {
             throw new IllegalStateException("autoIncrement() 仅适用于整数列");
         }
         identity = true;

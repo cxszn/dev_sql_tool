@@ -1,10 +1,10 @@
-# cxszn-dev-sql-tool
+# dev-sql-tool
 
 **用 Java 优雅地设计 MySQL 表结构，让开发者和 AI 都能读懂数据模型。**
 
 用 Java 链式调用替代手写建表和改表 SQL。**一行一个字段**，类型、默认值和业务注释写在一起。执行前预览 SQL，执行后按表导出 Markdown，把数据库的实际结构带进代码审查和 AI 辅助开发。
 
-[快速开始](#快速开始) · [让 AI 读懂表结构](#让-ai-读懂表结构) · [迁移示例](#迁移示例) · [命令参考](#命令参考) · [接入项目](#接入项目)
+[下载 v0.0.1](https://github.com/cxszn/dev_sql_tool/releases/tag/v0.0.1) · [快速开始](#快速开始) · [让 AI 读懂表结构](#让-ai-读懂表结构) · [使用 AI 技能](#使用-ai-技能) · [迁移示例](#迁移示例) · [命令参考](#命令参考) · [接入项目](#接入项目)
 
 ## 从业务规则到表结构
 
@@ -19,7 +19,7 @@ schema.create("demo_metric_template", table -> {
     table.string("name", 100).comment("指标名称");
     table.tinyInteger("status").defaultValue(0).comment("0 启用，1 停用");
     table.string("remark").nullable().comment("备注");
-    table.booleanColumn("deleted").defaultValue(false).comment("是否删除");
+    table.bool("deleted").defaultValue(false).comment("是否删除");
     table.datetimes();
 
     table.unique(columns("tenant_id", "code"), "uk_tenant_code");
@@ -85,6 +85,24 @@ create table `demo_metric_template` (
 
 工具本身无需接入 AI 服务，导出时不读取业务数据行。文档反映导出时所选数据库的状态，表结构变化后请重新生成。分享前请检查默认值和注释中是否含有敏感信息。
 
+## 使用 AI 技能
+
+仓库提供 [dev-sql-tool 技能](.agents/skills/dev-sql-tool/SKILL.md)。它引导助手先找目标表和迁移工程，再按需查阅[单表文档](.agents/skills/dev-sql-tool/references/schema.md)、[表定义](.agents/skills/dev-sql-tool/references/blueprint.md)、[数据变更](.agents/skills/dev-sql-tool/references/data.md)或[命令与验证](.agents/skills/dev-sql-tool/references/commands.md)。无需启动 MCP 服务。
+
+从仓库根目录打开客户端。下面的调用示例可以直接用仓库里的测试迁移练习，不需要数据库。也可以[单独下载技能包](https://github.com/cxszn/dev_sql_tool/releases/download/v0.0.1/dev-sql-tool-0.0.1-skills.zip)，解压后按下方说明复制到业务项目。
+
+| 客户端 | 项目入口 | 使用示例 |
+| --- | --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `.agents/skills/dev-sql-tool/` | `$dev-sql-tool 只读审查 demo_metric_template 的唯一索引，解释删除后能否复用编码。` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | [Claude 技能入口](.claude/skills/dev-sql-tool/SKILL.md) | `/dev-sql-tool 阅读测试迁移，检查删除 demo_metric 会不会影响其他租户。` |
+| [Agent Skills 兼容客户端](https://agentskills.io/client-implementation/adding-skills-support) | `.agents/skills/dev-sql-tool/` 或客户端指定的技能目录 | 在技能列表中选择 `dev-sql-tool`，要求它按表核对字段和约束。 |
+
+**在自己的项目中使用**。把本仓库的 `.agents/skills/dev-sql-tool/` 整个目录复制到业务仓库的同一相对位置。使用 Claude Code 时再复制 `.claude/skills/dev-sql-tool/`，它引用同一份正文。只使用 Claude Code 的项目也可直接把完整的技能目录放到 `.claude/skills/dev-sql-tool/`。已有同名技能时请先比较内容，避免覆盖团队修改。
+
+项目规则中只需标明迁移工程和数据库边界。例如「MySQL 迁移使用 dev-sql-tool，工作目录为 `yudao-database/`。只审查时不连库。」本仓库的 [AGENTS.md](AGENTS.md) 和 [CLAUDE.md](CLAUDE.md) 用于维护工具本身，业务项目保留自己的规则。
+
+技能与 Maven 依赖分别接入。已有单表文档或迁移源码即可进行只读分析。只有显式授权目标库和具体操作，才应执行数据库变更。
+
 ## 快速开始
 
 准备 **JDK 25** 和 **Maven 3.9**。生成迁移模板和运行单元测试都不需要数据库。要预览、执行迁移或导出结构，请准备一个可访问的 **MySQL 8.4** 实例。
@@ -94,7 +112,7 @@ create table `demo_metric_template` (
 以下示例使用 PowerShell。首次试用建议使用独立的克隆目录，正式业务迁移请放在[自己的项目](#接入项目)中。
 
 ```powershell
-git clone https://github.com/cxszn/dev_sql_tool.git
+git clone --branch v0.0.1 --depth 1 https://github.com/cxszn/dev_sql_tool.git
 cd dev_sql_tool
 .\dev_sql help
 .\dev_sql gen:migration create_demo_metric_template_table
@@ -182,7 +200,8 @@ public void down() {
 | --- | --- |
 | 限定精度 | `table.decimal("amount", 12)` 默认保留 2 位小数，`table.decimal("quantity", 10, 0)` 显式指定 0 位 |
 | 无符号数 | `table.unsignedInteger("views").defaultValue(0)` |
-| 定长字符串、枚举、布尔值 | `charColumn("code", 8)`、`enumColumn("state", "draft", "published")`、`booleanColumn("visible")` |
+| 定长字符串、枚举、布尔值 | `charType("code", 8)`、`enumType("state", "draft", "published")`、`bool("visible")` |
+| 单精度与双精度浮点数 | `table.floatType("temperature")`、`table.doubleType("distance")` |
 | 区分大小写的编码 | `table.string("code", 64).charset("ascii").collation("ascii_bin")` |
 | 由数据库填入当前时间 | `table.timestamp("published_at", 3).useCurrent()` |
 | 复合主键 | `table.primary(columns("post_id", "tag_id"))` |
@@ -190,7 +209,39 @@ public void down() {
 
 `datetimes()` 添加可空的 `created_at` 和 `updated_at`，不会自动填入当前时间。`softDeletes()` 创建可空的 `deleted_at` 时间列，数据操作中的 `softDelete()` 和 `restore()` 则使用 `deleted` 标记列。
 
-更多 API 见 [Blueprint](src/main/java/dev/sqltool/Blueprint.java)、[Column](src/main/java/dev/sqltool/Column.java) 和 [Data](src/main/java/dev/sqltool/Data.java)。
+更多 API 见 [Blueprint](src/main/java/dev/sqltool/Blueprint.java)、[Column](src/main/java/dev/sqltool/Column.java)、[ForeignKey](src/main/java/dev/sqltool/ForeignKey.java) 和 [Data](src/main/java/dev/sqltool/Data.java)。
+
+</details>
+
+<details>
+<summary>MySQL 8.4 字段选择与外键行为</summary>
+
+以下是可按需选用的字段写法。同一张表只选择一种自增主键，时间组合方法也不要重复声明同名列。
+
+| 类型 | 方法与用途 |
+| --- | --- |
+| 自增主键 | `tinyIncrements`、`smallIncrements`、`mediumIncrements`、`increments`、`bigIncrements`，使用对应宽度的无符号整数 |
+| 布尔标记 | `table.bool("active").defaultValue(true)` 映射到 `TINYINT(1)`，约定 0 为假、1 为真 |
+| 近似数 | `floatType("temperature")` 使用 FLOAT，`doubleType("distance")` 使用 DOUBLE。精确金额优先选 `decimal` |
+| 字符串与文本 | `charType` 用于定长编码，`string` 用于变长文本，`tinyText`、`text`、`mediumText`、`longText` 按字节容量递增 |
+| 其他数据 | `binary` 映射到 BLOB，`json` 和 `jsonb` 均映射到 MySQL JSON。用 `uuid` 存放 36 个字符的 UUID 文本 |
+| 年份和时间 | `year`、`date`、`time`、`dateTime`、`timestamp`。时间参数 `precision` 表示 0 至 6 位小数秒 |
+| 时区与软删除 | `timeTz`、`dateTimeTz`、`timestampTz` 对应 TIME、DATETIME、TIMESTAMP。`timestampsTz()` 和 `nullableTimestamps()` 创建两个可空 TIMESTAMP 列，`softDeletesTz()` 创建可空 DATETIME 列。MySQL 不保留原时区偏移 |
+| 网络地址 | `ipAddress` 和 `macAddress` 分别使用 VARCHAR(45) 和 VARCHAR(17)，格式由应用校验 |
+| 空间对象 | `point`、`lineString`、`polygon`、`multiPoint`、`multiLineString`、`multiPolygon`、`geometry`、`geometryCollection`。可用 `point("position", 4326)` 限定空间参考系 |
+| 多态关联 | `morphs("owner")` 创建 `owner_type`、`owner_id` 和同顺序的联合索引。编号来自关联对象，不自增。`nullableMorphs` 允许两列为空 |
+| 登录记忆字段 | `rememberToken()` 只声明可空的 `remember_token VARCHAR(100)`，不生成令牌 |
+
+新表建议使用不带位数的浮点类型。为兼容旧表，可用 `floatType("amount", 8, 2)` 或 `doubleType("amount", 8, 0)`，工具会保留指定的总位数和小数位数。只传总位数时默认保留 2 位小数。MySQL 8.4 对 `FLOAT(M,D)` 和 `DOUBLE(M,D)` 发出弃用警告。
+
+假设父表 `users.id` 是无符号 BIGINT 主键，以下写法让用户删除后仍保留文章。
+
+```java
+table.unsignedBigInteger("user_id").nullable().comment("作者编号");
+table.foreign("user_id").references("id").on("users").onDelete("set null");
+```
+
+`onDelete` 和 `onUpdate` 支持 `cascade`、`restrict`、`set null`、`no action`。级联删除会同时删除子记录，置空要求外键列可空。InnoDB 不执行 `set default` 的预期动作，工具在生成 SQL 前拒绝该选项。
 
 </details>
 
@@ -225,12 +276,21 @@ public void down() {
 
 工具通过 jOOQ 构建 SQL，使用 Flyway 跟踪版本。可以把它放在独立的 Maven 迁移工程里，按需运行，无需随 Spring Boot 启动。
 
-当前开发版本为 `0.0.1`，从源码安装到本机 Maven 仓库。请在不含练习迁移的工具源码目录中执行 `mvn clean install`，Windows 也可运行 `.\dev_sql install`。然后在业务迁移工程的 `pom.xml` 中添加依赖。
+Java 首版 `0.0.1` 通过 [GitHub Releases](https://github.com/cxszn/dev_sql_tool/releases/tag/v0.0.1) 分发。请选择一种方式安装到本机 Maven 仓库。
+
+- **从源码安装**。在不含练习迁移的工具源码目录中运行 `mvn clean install`，Windows 也可运行 `.\dev_sql install`。
+- **从附件安装**。将主 JAR、源码 JAR 和 POM 下载到同一目录，在该目录运行以下命令。主 JAR 依赖 Flyway、jOOQ 和 MySQL 驱动，Maven 会根据 POM 解析运行时依赖。
+
+```shell
+mvn org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file "-Dfile=dev-sql-tool-0.0.1.jar" "-DpomFile=dev-sql-tool-0.0.1.pom" "-Dsources=dev-sql-tool-0.0.1-sources.jar"
+```
+
+安装后在业务迁移工程的 `pom.xml` 中添加依赖。
 
 ```xml
 <dependency>
-    <groupId>dev.sqltool</groupId>
-    <artifactId>cxszn-dev-sql-tool</artifactId>
+    <groupId>cn.cxszn</groupId>
+    <artifactId>dev-sql-tool</artifactId>
     <version>0.0.1</version>
 </dependency>
 ```
@@ -242,7 +302,7 @@ mvn clean compile org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-de
 java -cp "target/classes;target/dependency/*" dev.sqltool.DatabaseTool help
 ```
 
-业务迁移类继承 `dev.sqltool.Migration`，放在 `src/main/java/db/migration/` 或其子包中。若此前使用 `dev.sqltool:dev-sql-tool`，请替换依赖的 `artifactId` 并重新构建。Java 包名和 `dev_sql` 命令保持不变。
+业务迁移类继承 `dev.sqltool.Migration`，放在 `src/main/java/db/migration/` 或其子包中。
 
 ## 参与贡献
 

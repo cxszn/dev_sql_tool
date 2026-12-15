@@ -28,6 +28,121 @@ class SchemaTest {
     private final List<Query> queries = new ArrayList<>();
     private final Schema schema = new Schema(mysql, queries::add);
 
+    /** 原生浮点数保持类型，指定精度时不得丢失显式的 0 位小数。 */
+    @Test
+    void preservesFloatingPointTypesAndScale() {
+        schema.create("readings", table -> {
+            table.bool("enabled").defaultValue(true);
+            table.floatType("temperature");
+            table.floatType("voltage", 8);
+            table.floatType("offset", 8, 0);
+            table.doubleType("distance").nullable();
+            table.doubleType("weight", 12);
+            table.doubleType("longitude", 10, 6);
+            table.doubleType("count", 8, 0);
+        });
+        String sql = mysql.renderInlined(queries.getFirst());
+        assertTrue(sql.contains("`enabled` tinyint(1) not null default true"), sql);
+        assertTrue(sql.contains("`temperature` float not null"), sql);
+        assertTrue(sql.contains("`voltage` float(8, 2)"), sql);
+        assertTrue(sql.contains("`offset` float(8, 0)"), sql);
+        assertTrue(sql.contains("`distance` double null"), sql);
+        assertTrue(sql.contains("`weight` double(12, 2)"), sql);
+        assertTrue(sql.contains("`longitude` double(10, 6)"), sql);
+        assertTrue(sql.contains("`count` double(8, 0)"), sql);
+    }
+
+    /** 精度无效时不生成残缺 DDL。 */
+    @Test
+    void rejectsInvalidFloatingPointPrecision() {
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.floatType("a", 0, 0)));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.floatType("a", 1)));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.doubleType("a", 256, 2)));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.doubleType("a", 32, 31)));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.floatType("a", 8, -1)));
+        assertTrue(queries.isEmpty());
+    }
+
+    /** 每种自增整数单独建表，避免一张表出现多个主键。 */
+    @Test
+    void createsSmallAutoIncrementKeys() {
+        schema.create("t1", t -> t.tinyIncrements("id"));
+        schema.create("t2", t -> t.smallIncrements("id"));
+        schema.create("t3", t -> t.mediumIncrements("id"));
+        var types = List.of("tinyint", "smallint", "mediumint");
+        for (int i = 0; i < types.size(); i++) {
+            String sql = mysql.renderInlined(queries.get(i));
+            assertTrue(sql.contains("`id` " + types.get(i) + " unsigned not null auto_increment primary key"), sql);
+        }
+    }
+
+    /** Tz 方法在 MySQL 下保留原列类型和小数秒精度，不额外生成时区列。 */
+    @Test
+    void mapsTimeZoneHelpersToMysqlTypes() {
+        schema.create("events", t -> {
+            t.year("event_year");
+            t.timeTz("start_time");
+            t.dateTimeTz("end_time", 3);
+            t.timestampTz("recorded_at", 6).useCurrent();
+            t.timestampsTz();
+            t.softDeletesTz("removed_at", 3);
+        });
+        schema.create("logs", t -> {
+            t.nullableTimestamps(3);
+            t.softDeletesTz();
+        });
+        String events = mysql.renderInlined(queries.getFirst());
+        assertTrue(events.contains("`event_year` year not null, `start_time` time not null, `end_time` datetime(3) not null"), events);
+        assertTrue(events.contains("`recorded_at` timestamp(6) not null default current_timestamp(6)"), events);
+        assertTrue(events.contains("`created_at` timestamp null, `updated_at` timestamp null, `removed_at` datetime(3) null"), events);
+        String logs = mysql.renderInlined(queries.getLast());
+        assertTrue(logs.contains("`created_at` timestamp(3) null, `updated_at` timestamp(3) null, `deleted_at` datetime null"), logs);
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.timeTz("a", 7)));
+    }
+
+    /** POINT 和 MULTIPOINT 的类型名也以 int 结尾，但不允许整数修饰符。 */
+    @Test
+    void rendersSpatialAndAddressTypes() {
+        schema.create("maps", t -> {
+            t.ipAddress("ip");
+            t.macAddress("mac");
+            t.point("location", 4326).nullable();
+            t.lineString("route");
+            t.polygon("boundary");
+            t.multiPoint("sites");
+            t.multiLineString("routes");
+            t.multiPolygon("zones");
+            t.geometry("shape");
+            t.geometryCollection("shapes");
+        });
+        String sql = mysql.renderInlined(queries.getFirst());
+        for (String expected : List.of("`ip` varchar(45)", "`mac` varchar(17)", "`location` point srid 4326 null",
+                "`route` linestring", "`boundary` polygon", "`sites` multipoint", "`routes` multilinestring",
+                "`zones` multipolygon", "`shape` geometry", "`shapes` geometrycollection")) {
+            assertTrue(sql.contains(expected), sql);
+        }
+        assertThrows(IllegalStateException.class, () -> schema.create("t", t -> t.point("a").autoIncrement()));
+        assertThrows(IllegalStateException.class, () -> schema.create("t", t -> t.multiPoint("b").unsigned()));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.point("a", -1)));
+    }
+
+    /** 多态关联必须成对设置可空性，并按类型和编号顺序建立索引。 */
+    @Test
+    void expandsPolymorphicReferences() {
+        schema.create("links", t -> {
+            t.morphs("owner");
+            t.nullableMorphs("subject", "idx_subject");
+            t.rememberToken();
+        });
+        String sql = mysql.renderInlined(queries.getFirst());
+        assertTrue(sql.contains("`owner_type` varchar(255) not null, `owner_id` bigint unsigned not null"), sql);
+        assertTrue(sql.contains("index `links_owner_type_owner_id_index` (`owner_type`, `owner_id`)"), sql);
+        assertTrue(sql.contains("`subject_type` varchar(255) null, `subject_id` bigint unsigned null"), sql);
+        assertTrue(sql.contains("index `idx_subject` (`subject_type`, `subject_id`)"), sql);
+        assertTrue(sql.contains("`remember_token` varchar(100) null"), sql);
+        assertFalse(sql.contains("auto_increment"), sql);
+    }
+
     /** 有符号和无符号定点数共享默认值，显式指定的 0 位小数不能被覆盖。 */
     @Test
     void rendersDecimalDefaultsAndExplicitScale() {
@@ -67,7 +182,8 @@ class SchemaTest {
             table.mediumInteger("position", false);
             table.unsignedSmallInteger("quantity", false);
             table.tinyInteger("state", false, false);
-            table.charColumn("code");
+            table.charType("code");
+            table.uuid("external_id");
             table.text("body");
             table.fullText(List.of("code", "body"));
         });
@@ -79,6 +195,7 @@ class SchemaTest {
         assertTrue(sql.contains("`quantity` smallint unsigned not null"), sql);
         assertTrue(sql.contains("`state` tinyint not null"), sql);
         assertTrue(sql.contains("`code` char(255) not null"), sql);
+        assertTrue(sql.contains("`external_id` char(36) not null"), sql);
         assertTrue(sql.contains("fulltext index `items_code_body_fulltext` (`code`, `body`)"), sql);
     }
 
@@ -89,8 +206,8 @@ class SchemaTest {
             table.bigIncrements("id");
             table.string("slug").charset("ascii").collation("ascii_bin").unique();
             table.unsignedInteger("views").defaultValue(0).index("idx_views");
-            table.enumColumn("state", "draft", "writer's choice").defaultValue("draft");
-            table.booleanColumn("visible").defaultValue(false);
+            table.enumType("state", "draft", "writer's choice").defaultValue("draft");
+            table.bool("visible").defaultValue(false);
             table.longText("content").nullable();
             table.dateTime("published_at", 3).useCurrent();
             table.datetimes();
@@ -121,7 +238,7 @@ class SchemaTest {
             table.primary(List.of("post_id", "tag_id"));
         });
         schema.table("post_tag", table -> {
-            table.charColumn("code", 12).first().unique("uk_code");
+            table.charType("code", 12).first().unique("uk_code");
             table.timestamp("saved_at", 6).nullable().after("tag_id").index();
             table.renameIndex("idx_old", "idx_new");
         });
@@ -147,7 +264,7 @@ class SchemaTest {
         assertThrows(IllegalStateException.class, () -> schema.create("t", t -> t.integer("a").useCurrent()));
         assertThrows(IllegalStateException.class, () -> schema.create("t", t -> t.string("a").first()));
         assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.timestamps(7)));
-        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.enumColumn("state")));
+        assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.enumType("state")));
         assertThrows(IllegalArgumentException.class, () -> schema.create("t", t -> t.string("x".repeat(64)).index()));
         assertTrue(queries.isEmpty());
     }
