@@ -36,6 +36,8 @@ public class V202612150001__CreateDemoMetricsTable extends Migration {
 
 ## 字段和约束
 
+查询可用列类型、重载、默认值和约束时，按需查阅同目录的[数据库迁移字段手册](fields.md)。
+
 - 一行一个字段，明确长度、精度、可空性、默认值、单位和业务含义。默认列非空，允许为空时写 `.nullable()`。默认值用 `.defaultValue(...)`，普通整数可直接传 `0`。当前时间默认值用 `.useCurrent()`。
 - 布尔标记用 `bool()`。使用 `charType()`、`enumType()`、`floatType()`、`doubleType()`。金额优先用 `decimal("amount", 12, 2)`。省略小数位数默认 2，显式 0 有独立含义。浮点类型不传位数时生成原生 FLOAT 或 DOUBLE。
 - `datetimes()` 与 `timestamps()` 都添加可空的 `created_at`、`updated_at`。按项目实体决定是否保留模板时间列。不要与同名手写列重复。MySQL 的 `Tz` 方法不会保存时区偏移。

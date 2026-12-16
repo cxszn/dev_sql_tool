@@ -1,6 +1,6 @@
 ---
 name: dev-sql-tool
-description: "在使用 dev_sql 或 cn.cxszn:dev-sql-tool 的项目中，按表分析 MySQL 结构，编写或审查 Java 迁移、索引、外键和数据变更，处理模板、SQL 预览及迁移历史。普通查询优化、其他 Flyway 项目和业务 CRUD 不自动套用。"
+description: "在使用 dev_sql 或 cn.cxszn:dev-sql-tool 的项目中，查询支持的字段类型、参数和 MySQL 映射，按表分析结构，编写或审查 Java 迁移、索引、外键和数据变更，处理 SQL 预览及迁移历史。普通业务 CRUD 和其他 Flyway 项目不自动套用。"
 ---
 
 # Dev SQL Tool
@@ -18,9 +18,12 @@ description: "在使用 dev_sql 或 cn.cxszn:dev-sql-tool 的项目中，按表�
 | 当前任务 | 参考 |
 | --- | --- |
 | 理解表结构、排查约束或审查现有设计 | [单表文档与证据](references/schema.md) |
-| 新建、修改表，写字段、索引或外键 | [Java 表定义](references/blueprint.md) |
+| 查询工具支持的字段、取值范围、默认参数、组合列和修饰符 | [数据库迁移字段手册](references/fields.md)，按方法名或类型定位对应小节 |
+| 编写或评审建表、改表迁移 | [Java 表定义](references/blueprint.md)，字段选型、索引和外键按需查[字段手册](references/fields.md) |
 | 初始化、回填、更正、删除或恢复记录 | [数据变更](references/data.md) |
 | 生成文件、检查历史、预览、导出或执行 | [命令与验证](references/commands.md) |
+
+只询问字段用法时，优先查手册并给出可复制的 Java 写法、实际 MySQL 类型和关键限制。无需连接数据库或遍历整套源码。手册未列出、项目版本不同或与现有代码冲突时，再核对对应版本的公开 API，禁止猜测方法名。
 
 ## 操作边界
 

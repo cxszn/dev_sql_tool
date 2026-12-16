@@ -4,7 +4,7 @@
 
 用 Java 链式调用替代手写建表和改表 SQL。**一行一个字段**，类型、默认值和业务注释写在一起。执行前预览 SQL，执行后按表导出 Markdown，把数据库的实际结构带进代码审查和 AI 辅助开发。
 
-[下载 v0.0.1](https://github.com/cxszn/dev_sql_tool/releases/tag/v0.0.1) · [快速开始](#快速开始) · [芋道单体版实测](#芋道单体版接入实测) · [让 AI 读懂表结构](#让-ai-读懂表结构) · [使用 AI 技能](#使用-ai-技能) · [迁移示例](#迁移示例) · [命令参考](#命令参考) · [接入项目](#接入项目)
+[下载 v0.0.1](https://github.com/cxszn/dev_sql_tool/releases/tag/v0.0.1) · [快速开始](#快速开始) · [字段手册](docs/数据库迁移说明.md) · [芋道单体版实测](#芋道单体版接入实测) · [让 AI 读懂表结构](#让-ai-读懂表结构) · [使用 AI 技能](#使用-ai-技能) · [迁移示例](#迁移示例) · [命令参考](#命令参考) · [接入项目](#接入项目)
 
 ## 从业务规则到表结构
 
@@ -87,7 +87,7 @@ create table `demo_metric_template` (
 
 ## 使用 AI 技能
 
-仓库提供 [dev-sql-tool 技能](.agents/skills/dev-sql-tool/SKILL.md)。它引导助手先找目标表和迁移工程，再按需查阅[单表文档](.agents/skills/dev-sql-tool/references/schema.md)、[表定义](.agents/skills/dev-sql-tool/references/blueprint.md)、[数据变更](.agents/skills/dev-sql-tool/references/data.md)或[命令与验证](.agents/skills/dev-sql-tool/references/commands.md)。无需启动 MCP 服务。
+仓库提供 [dev-sql-tool 技能](.agents/skills/dev-sql-tool/SKILL.md)。它引导助手先找目标表和迁移工程，再按需查阅[单表文档](.agents/skills/dev-sql-tool/references/schema.md)、[字段手册](.agents/skills/dev-sql-tool/references/fields.md)、[表定义](.agents/skills/dev-sql-tool/references/blueprint.md)、[数据变更](.agents/skills/dev-sql-tool/references/data.md)或[命令与验证](.agents/skills/dev-sql-tool/references/commands.md)。无需启动 MCP 服务。
 
 从仓库根目录打开客户端。下面的调用示例可以直接用仓库里的测试迁移练习，不需要数据库。也可以[单独下载技能包](https://github.com/cxszn/dev_sql_tool/releases/download/v0.0.1/dev-sql-tool-0.0.1-skills.zip)，解压后按下方说明复制到业务项目。
 
@@ -166,6 +166,8 @@ Remove-Item Env:DEV_SQL_PASSWORD
 
 ## 迁移示例
 
+查阅 **[数据库迁移字段手册](docs/数据库迁移说明.md)**，可按类型查看 Java 写法、MySQL 映射、取值范围、默认参数和适用场景。常用入口包括[整数](docs/数据库迁移说明.md#整数与范围)、[定点数与浮点数](docs/数据库迁移说明.md#定点数与浮点数)、[日期与时间](docs/数据库迁移说明.md#日期与时间)、[芋道公共字段](docs/数据库迁移说明.md#芋道公共字段)和[索引](docs/数据库迁移说明.md#主键与索引)。
+
 假设现在要为指标增加单位。保留已执行的建表文件，运行 `dev_sql gen:migration add_unit_to_demo_metric_template_table` 生成新版本。将生成的占位语句替换为以下两段操作。
 
 ```java
@@ -209,7 +211,7 @@ public void down() {
 
 `datetimes()` 添加可空的 `created_at` 和 `updated_at`，不会自动填入当前时间。`softDeletes()` 创建可空的 `deleted_at` 时间列，数据操作中的 `softDelete()` 和 `restore()` 则使用 `deleted` 标记列。
 
-更多 API 见 [Blueprint](src/main/java/dev/sqltool/Blueprint.java)、[Column](src/main/java/dev/sqltool/Column.java)、[ForeignKey](src/main/java/dev/sqltool/ForeignKey.java) 和 [Data](src/main/java/dev/sqltool/Data.java)。
+完整写法见[字段手册](docs/数据库迁移说明.md)。实现见 [Blueprint](src/main/java/dev/sqltool/Blueprint.java)、[Column](src/main/java/dev/sqltool/Column.java)、[ForeignKey](src/main/java/dev/sqltool/ForeignKey.java) 和 [Data](src/main/java/dev/sqltool/Data.java)。
 
 </details>
 
